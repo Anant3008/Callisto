@@ -1,0 +1,10 @@
+[project]
+name = "callisto"
+version = "0.1.0"
+description = "Local night-sky and orbital event planning"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi",
+    "uvicorn",
+]
