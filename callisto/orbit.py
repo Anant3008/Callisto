@@ -77,17 +77,53 @@ def satellite_position(
     tle_line1: str, tle_line2: str, observer: Observer, instant: datetime
 ) -> SatellitePosition:
     """Calculate geometric elevation and azimuth east of true north from a TLE."""
+    satellite = EarthSatellite(tle_line1, tle_line2, ts=_TIMESCALE)
+    return satellite_direction(satellite, observer, instant)
+
+
+def satellite_direction(
+    satellite: EarthSatellite, observer: Observer, instant: datetime
+) -> SatellitePosition:
     if instant.utcoffset() is None:
         raise ValueError("The observation time must be timezone-aware")
 
-    satellite = EarthSatellite(tle_line1, tle_line2, ts=_TIMESCALE)
     location = wgs84.latlon(observer.latitude_deg, observer.longitude_deg, observer.elevation_m)
     return _direction(_checked_position((satellite - location).at(_TIMESCALE.from_datetime(instant))))
+
+
+def venus_position(
+    observer: Observer, instant: datetime, ephemeris: SpiceKernel
+) -> SatellitePosition:
+    if instant.utcoffset() is None:
+        raise ValueError("The observation time must be timezone-aware")
+    location = wgs84.latlon(observer.latitude_deg, observer.longitude_deg, observer.elevation_m)
+    origin = ephemeris["earth"] + location
+    apparent = origin.at(_TIMESCALE.from_datetime(instant)).observe(ephemeris["venus"]).apparent()
+    return _direction(apparent)
 
 
 def satellite_visibility_windows(
     tle_line1: str,
     tle_line2: str,
+    observer: Observer,
+    start: datetime,
+    end: datetime,
+    ephemeris: SpiceKernel,
+    *,
+    min_elevation_deg: float = 10.0,
+    max_solar_elevation_deg: float = -6.0,
+) -> list[VisibilityWindow]:
+    """Find geometric viewing windows from a TLE."""
+    return satellite_windows(
+        EarthSatellite(tle_line1, tle_line2, ts=_TIMESCALE),
+        observer, start, end, ephemeris,
+        min_elevation_deg=min_elevation_deg,
+        max_solar_elevation_deg=max_solar_elevation_deg,
+    )
+
+
+def satellite_windows(
+    satellite: EarthSatellite,
     observer: Observer,
     start: datetime,
     end: datetime,
@@ -103,7 +139,6 @@ def satellite_visibility_windows(
     """
     start, end = _visibility_bounds(start, end, min_elevation_deg, max_solar_elevation_deg)
 
-    satellite = EarthSatellite(tle_line1, tle_line2, ts=_TIMESCALE)
     location = wgs84.latlon(observer.latitude_deg, observer.longitude_deg, observer.elevation_m)
     topocentric = satellite - location
     solar_observer = ephemeris["earth"] + location

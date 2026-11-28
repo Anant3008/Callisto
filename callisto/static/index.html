@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Plan a naked-eye look at Venus or the International Space Station.">
+  <title>Callisto · Tonight’s sky</title>
+  <link rel="stylesheet" href="/static/sky.css">
+  <script src="/static/sky.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <span class="brand"><span class="orbit" aria-hidden="true"></span>Callisto</span>
+  </header>
+  <main>
+    <section class="hero" aria-labelledby="headline">
+      <div class="hero-content">
+        <h1 id="headline">What can I see tonight?</h1>
+        <p>Find when and where to look for the ISS and Venus.</p>
+        <form id="location-form">
+          <label for="site">Observing location</label>
+          <div class="location-row">
+            <select id="site" name="site">
+              <option value="greenwich">Greenwich, United Kingdom</option>
+              <option value="delhi">New Delhi, India</option>
+              <option value="singapore">Singapore</option>
+              <option value="sydney">Sydney, Australia</option>
+              <option value="new-york">New York, United States</option>
+              <option value="custom">Enter coordinates</option>
+            </select>
+            <button type="submit" id="submit">Show tonight</button>
+          </div>
+          <div class="night-option">
+            <label for="night">Observing night</label>
+            <select id="night" name="night">
+              <option value="auto">Automatic</option>
+              <option value="tonight">Tonight</option>
+              <option value="previous">Previous night</option>
+            </select>
+          </div>
+          <fieldset id="coordinates" hidden disabled>
+            <legend>Custom location</legend>
+            <label>Latitude <input name="latitude" type="number" min="-90" max="90" step="any" required></label>
+            <label>Longitude <input name="longitude" type="number" min="-180" max="180" step="any" required></label>
+            <label>Time zone <input name="timezone" maxlength="100" placeholder="Europe/London" required></label>
+          </fieldset>
+        </form>
+      </div>
+    </section>
+    <section class="forecast" aria-labelledby="forecast-title">
+      <h2 id="forecast-title">Viewing windows</h2>
+      <p id="status" role="status">Choose an observing location to see its forecast.</p>
+      <ul id="events" class="event-list"></ul>
+      <p id="iss-note" class="source-note" hidden></p>
+    </section>
+  </main>
+  <template id="event-template">
+    <li class="event">
+      <div>
+        <h3 class="target"></h3>
+        <p class="window"></p>
+      </div>
+      <div class="look">
+        <p class="direction"></p>
+        <p class="look-time"></p>
+      </div>
+      <details>
+        <summary>Cloud outlook</summary>
+        <p class="conditions"></p>
+      </details>
+    </li>
+  </template>
+</body>
+</html>

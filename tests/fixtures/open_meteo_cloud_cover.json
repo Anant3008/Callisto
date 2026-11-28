@@ -1,0 +1,16 @@
+{
+  "timezone": "GMT",
+  "utc_offset_seconds": 0,
+  "hourly_units": {
+    "time": "unixtime",
+    "cloud_cover_low": "%",
+    "cloud_cover_mid": "%",
+    "cloud_cover_high": "%"
+  },
+  "hourly": {
+    "time": [1704067200, 1704070800, 1704074400, 1704081600, 1704085200],
+    "cloud_cover_low": [0, 80, 10, 100, 10],
+    "cloud_cover_mid": [0, 100, null, 0, 0],
+    "cloud_cover_high": [100, 0, 30, 0, 0]
+  }
+}

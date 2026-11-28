@@ -1,0 +1,157 @@
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from callisto import tonight
+from callisto.main import app
+from callisto.open_meteo import ForecastUnavailableError
+from callisto.weather import CloudHour
+
+FIXTURE = Path(__file__).parent / "fixtures" / "celestrak_iss.csv"
+MISSING = FIXTURE.with_name("missing-iss.csv")
+VENUS_DATE = datetime(2023, 6, 4, 19, tzinfo=timezone.utc)
+ISS_DATE = datetime(2014, 1, 23, 1, tzinfo=timezone.utc)
+MORNING = datetime(2023, 6, 4, 8, tzinfo=timezone.utc)
+CLOUD_CASE_DATE = datetime(2026, 11, 28, 14, tzinfo=timezone.utc)
+CLOUDY_HOUR = datetime(2026, 11, 29, 7, tzinfo=timezone.utc)
+MIN_VENUS_LEAD = timedelta(minutes=1)
+GREENWICH = {"latitude": 51.4779, "longitude": 0, "timezone": "Europe/London"}
+SOUTH_PACIFIC = {"latitude": -30, "longitude": -83.8917, "timezone": "UTC"}
+
+
+class TonightTests(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(app)
+        self.addCleanup(self.client.close)
+
+    def test_serves_screen_and_usable_venus_window(self):
+        page = self.client.get("/")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("What can I see tonight?", page.text)
+        hours = [CloudHour(VENUS_DATE.replace(hour=hour), 0, 0, 0) for hour in (20, 21, 22)]
+        with (
+            patch.object(tonight, "utc_now", return_value=VENUS_DATE),
+            patch.object(tonight, "iss_cache_path", return_value=MISSING),
+            patch.object(tonight, "fetch_cloud_forecast", return_value=hours) as fetch,
+        ):
+            response = self.client.post("/v1/tonight", json=GREENWICH)
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(data["iss_status"], "unavailable")
+        (event,) = data["events"]
+        self.assertEqual(event["target"], "Venus")
+        self.assertEqual(event["cloud_factor"], 1.0)
+        self.assertEqual(event["cloud_status"], "available")
+        self.assertLess(event["window_start"], event["look_time"])
+        self.assertLess(event["look_time"], event["window_end"])
+        fetch.assert_called_once()
+
+    def test_stale_iss_does_not_hide_venus_when_weather_fails(self):
+        with (
+            patch.object(tonight, "utc_now", return_value=VENUS_DATE),
+            patch.object(tonight, "iss_cache_path", return_value=FIXTURE),
+            patch.object(tonight, "fetch_cloud_forecast", side_effect=ForecastUnavailableError),
+        ):
+            response = self.client.post("/v1/tonight", json=GREENWICH)
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(data["iss_status"], "stale")
+        self.assertEqual([event["target"] for event in data["events"]], ["Venus"])
+        self.assertIsNone(data["events"][0]["cloud_factor"])
+        self.assertEqual(data["events"][0]["cloud_status"], "unavailable")
+
+    def test_fresh_iss_snapshot_works_when_current_local_night_crosses_midnight(self):
+        with (
+            patch.object(tonight, "utc_now", return_value=ISS_DATE),
+            patch.object(tonight, "iss_cache_path", return_value=FIXTURE),
+            patch.object(tonight, "fetch_cloud_forecast", return_value=[]),
+        ):
+            response = self.client.post("/v1/tonight", json=SOUTH_PACIFIC)
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(data["observing_date"], "2014-01-22")
+        self.assertEqual(data["iss_status"], "ready")
+        iss = next(event for event in data["events"] if event["target"] == "ISS")
+        self.assertEqual(iss["cloud_status"], "incomplete")
+
+    def test_no_event_skips_weather(self):
+        arctic = {"latitude": 89, "longitude": 0, "timezone": "UTC"}
+        with (
+            patch.object(tonight, "utc_now", return_value=VENUS_DATE),
+            patch.object(tonight, "iss_cache_path", return_value=MISSING),
+            patch.object(tonight, "fetch_cloud_forecast") as fetch,
+        ):
+            response = self.client.post("/v1/tonight", json=arctic)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["events"], [])
+        fetch.assert_not_called()
+
+    def test_rejects_invalid_coordinates_and_time_zone(self):
+        for invalid in (
+            {"latitude": 91}, {"longitude": -181}, {"timezone": "../UTC"},
+            {"timezone": "right/Europe/London"}, {"timezone": "posix/Europe/London"},
+        ):
+            with self.subTest(invalid=invalid):
+                response = self.client.post("/v1/tonight", json=GREENWICH | invalid)
+                self.assertEqual(response.status_code, 422)
+
+    def test_morning_defaults_to_upcoming_evening_and_allows_previous_night(self):
+        with (
+            patch.object(tonight, "utc_now", return_value=MORNING),
+            patch.object(tonight, "iss_cache_path", return_value=MISSING),
+            patch.object(tonight, "fetch_cloud_forecast", return_value=[]),
+        ):
+            upcoming = self.client.post("/v1/tonight", json=GREENWICH).json()
+            previous = self.client.post("/v1/tonight", json=GREENWICH | {"night": "previous"}).json()
+        self.assertEqual(upcoming["observing_date"], "2023-06-04")
+        self.assertEqual([event["target"] for event in upcoming["events"]], ["Venus"])
+        self.assertEqual(previous["observing_date"], "2023-06-03")
+        self.assertEqual(previous["events"], [])
+
+    def test_look_time_moves_away_from_the_overcast_geometric_peak(self):
+        hours = [CloudHour(CLOUDY_HOUR.replace(hour=hour), low, 0, 0)
+                 for hour, low in [(5, 0), (6, 0), (7, 100)]]
+        with (
+            patch.object(tonight, "utc_now", return_value=CLOUD_CASE_DATE),
+            patch.object(tonight, "iss_cache_path", return_value=MISSING),
+            patch.object(tonight, "fetch_cloud_forecast", return_value=hours),
+        ):
+            response = self.client.post("/v1/tonight", json=GREENWICH)
+        self.assertEqual(response.status_code, 200, response.text)
+        (event,) = response.json()["events"]
+        self.assertLess(datetime.fromisoformat(event["look_time"]), CLOUDY_HOUR)
+        self.assertLess(event["elevation_deg"], 23.2)
+        self.assertEqual(event["look_cloud_factor"], 1.0)
+
+    def test_missing_hour_preserves_the_best_known_look_time(self):
+        event = self.venus_event_for_clouds([(5, 0), (7, 100)])
+        self.assertLess(datetime.fromisoformat(event["look_time"]), CLOUDY_HOUR.replace(hour=6))
+        self.assertEqual(event["look_cloud_factor"], 1.0)
+        self.assertIsNone(event["cloud_factor"])
+        self.assertEqual(event["cloud_status"], "incomplete")
+
+    def test_clear_fragment_loses_to_a_longer_usable_venus_interval(self):
+        event = self.venus_event_for_clouds([(5, 10), (6, 10), (7, 0)])
+        self.assertLessEqual(datetime.fromisoformat(event["look_time"]), CLOUDY_HOUR - MIN_VENUS_LEAD)
+        self.assertEqual(event["look_cloud_factor"], 0.9)
+
+    def test_uniform_cloud_forecast_preserves_a_practical_margin_before_the_end(self):
+        event = self.venus_event_for_clouds([(5, 0), (6, 0), (7, 0)])
+        look_time = datetime.fromisoformat(event["look_time"])
+        window_end = datetime.fromisoformat(event["window_end"])
+        self.assertGreaterEqual(window_end - look_time, MIN_VENUS_LEAD)
+
+    def venus_event_for_clouds(self, by_hour):
+        hours = [CloudHour(CLOUDY_HOUR.replace(hour=hour), low, 0, 0) for hour, low in by_hour]
+        with (
+            patch.object(tonight, "utc_now", return_value=CLOUD_CASE_DATE),
+            patch.object(tonight, "iss_cache_path", return_value=MISSING),
+            patch.object(tonight, "fetch_cloud_forecast", return_value=hours),
+        ):
+            response = self.client.post("/v1/tonight", json=GREENWICH)
+        self.assertEqual(response.status_code, 200, response.text)
+        (event,) = response.json()["events"]
+        return event
