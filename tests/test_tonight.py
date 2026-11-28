@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from callisto import tonight
 from callisto.main import app
 from callisto.open_meteo import ForecastUnavailableError
+from callisto.orbit import SatellitePosition, VisibilityWindow
 from callisto.weather import CloudHour
 
 FIXTURE = Path(__file__).parent / "fixtures" / "celestrak_iss.csv"
@@ -17,6 +18,8 @@ ISS_DATE = datetime(2014, 1, 23, 1, tzinfo=timezone.utc)
 MORNING = datetime(2023, 6, 4, 8, tzinfo=timezone.utc)
 CLOUD_CASE_DATE = datetime(2026, 11, 28, 14, tzinfo=timezone.utc)
 CLOUDY_HOUR = datetime(2026, 11, 29, 7, tzinfo=timezone.utc)
+CLEAR_VISIBILITY_M = 30_000
+MODELLED_SKYGLOW = 1.5
 MIN_VENUS_LEAD = timedelta(minutes=1)
 GREENWICH = {"latitude": 51.4779, "longitude": 0, "timezone": "Europe/London"}
 SOUTH_PACIFIC = {"latitude": -30, "longitude": -83.8917, "timezone": "UTC"}
@@ -31,11 +34,15 @@ class TonightTests(unittest.TestCase):
         page = self.client.get("/")
         self.assertEqual(page.status_code, 200)
         self.assertIn("What can I see tonight?", page.text)
-        hours = [CloudHour(VENUS_DATE.replace(hour=hour), 0, 0, 0) for hour in (20, 21, 22)]
+        hours = [
+            CloudHour(VENUS_DATE.replace(hour=hour), 0, 0, 0, CLEAR_VISIBILITY_M)
+            for hour in (20, 21, 22)
+        ]
         with (
             patch.object(tonight, "utc_now", return_value=VENUS_DATE),
             patch.object(tonight, "iss_cache_path", return_value=MISSING),
             patch.object(tonight, "fetch_cloud_forecast", return_value=hours) as fetch,
+            patch.object(tonight, "artificial_skyglow", return_value=MODELLED_SKYGLOW) as atlas,
         ):
             response = self.client.post("/v1/tonight", json=GREENWICH)
         self.assertEqual(response.status_code, 200, response.text)
@@ -45,6 +52,14 @@ class TonightTests(unittest.TestCase):
         self.assertEqual(event["target"], "Venus")
         self.assertEqual(event["cloud_factor"], 1.0)
         self.assertEqual(event["cloud_status"], "available")
+        self.assertGreater(event["observability"]["score"], 0)
+        self.assertEqual(event["observability"]["version"], "preliminary-v5")
+        self.assertEqual(event["observability"]["data_status"], "complete")
+        self.assertEqual(event["observability"]["transparency_factor"], 1)
+        self.assertLess(event["observability"]["skyglow_factor"], 1)
+        atlas.assert_called_once()
+        self.assertGreaterEqual(event["observability"]["moon_separation_deg"], 0)
+        self.assertLessEqual(event["observability"]["moon_separation_deg"], 180)
         self.assertLess(event["window_start"], event["look_time"])
         self.assertLess(event["look_time"], event["window_end"])
         fetch.assert_called_once()
@@ -62,6 +77,7 @@ class TonightTests(unittest.TestCase):
         self.assertEqual([event["target"] for event in data["events"]], ["Venus"])
         self.assertIsNone(data["events"][0]["cloud_factor"])
         self.assertEqual(data["events"][0]["cloud_status"], "unavailable")
+        self.assertIsNone(data["events"][0]["observability"]["score"])
 
     def test_fresh_iss_snapshot_works_when_current_local_night_crosses_midnight(self):
         with (
@@ -76,6 +92,54 @@ class TonightTests(unittest.TestCase):
         self.assertEqual(data["iss_status"], "ready")
         iss = next(event for event in data["events"] if event["target"] == "ISS")
         self.assertEqual(iss["cloud_status"], "incomplete")
+
+    def test_ranked_windows_precede_incomplete_windows_and_break_ties_by_start(self):
+        hours = [VENUS_DATE.replace(hour=hour) for hour in (20, 21, 22, 23)]
+        duration = timedelta(minutes=20)
+        elevation = 45
+        windows = [VisibilityWindow(start, start + duration, start + duration / 2,
+                                   SatellitePosition(0, elevation)) for start in hours]
+        clouds = [CloudHour(hours[0], 100, 0, 0, CLEAR_VISIBILITY_M)]
+        clouds.extend(CloudHour(start, 0, 0, 0) for start in hours[2:])
+        with (
+            patch.object(tonight, "utc_now", return_value=VENUS_DATE),
+            patch.object(tonight, "iss_cache_path", return_value=MISSING),
+            patch.object(tonight, "venus_visibility_windows", return_value=list(reversed(windows))),
+            patch.object(tonight, "fetch_cloud_forecast", return_value=clouds),
+            patch.object(tonight, "artificial_skyglow", return_value=MODELLED_SKYGLOW),
+            patch.object(tonight, "moon_conditions", return_value=(SatellitePosition(0, 0), 1)),
+        ):
+            response = self.client.post("/v1/tonight", json=GREENWICH)
+        self.assertEqual(response.status_code, 200, response.text)
+        events = response.json()["events"]
+        self.assertEqual([datetime.fromisoformat(event["window_start"]) for event in events],
+                         [hours[2], hours[3], hours[0], hours[1]])
+        self.assertEqual(events[2]["observability"]["score"], 0)
+        self.assertEqual(events[2]["observability"]["data_status"], "complete")
+        self.assertIsNone(events[3]["observability"]["score"])
+
+    def test_unknown_visibility_cannot_outrank_a_complete_score(self):
+        first, second = [VENUS_DATE.replace(hour=hour) for hour in (20, 21)]
+        duration = timedelta(minutes=20)
+        position = SatellitePosition(0, 45)
+        windows = [VisibilityWindow(start, start + duration, start + duration / 2, position)
+                   for start in (first, second)]
+        low_cloud_pct = 10
+        clouds = [CloudHour(first, 0, 0, 0), CloudHour(second, low_cloud_pct, 0, 0, CLEAR_VISIBILITY_M)]
+        with (
+            patch.object(tonight, "utc_now", return_value=VENUS_DATE),
+            patch.object(tonight, "iss_cache_path", return_value=MISSING),
+            patch.object(tonight, "venus_visibility_windows", return_value=windows),
+            patch.object(tonight, "fetch_cloud_forecast", return_value=clouds),
+            patch.object(tonight, "artificial_skyglow", return_value=MODELLED_SKYGLOW),
+            patch.object(tonight, "moon_conditions", return_value=(SatellitePosition(0, 0), 1)),
+        ):
+            response = self.client.post("/v1/tonight", json=GREENWICH)
+        self.assertEqual(response.status_code, 200, response.text)
+        best, provisional = [event["observability"] for event in response.json()["events"]]
+        self.assertEqual(best["data_status"], "complete")
+        self.assertEqual(provisional["data_status"], "partial")
+        self.assertLess(best["score"], provisional["score"])
 
     def test_no_event_skips_weather(self):
         arctic = {"latitude": 89, "longitude": 0, "timezone": "UTC"}
@@ -125,6 +189,8 @@ class TonightTests(unittest.TestCase):
         self.assertLess(datetime.fromisoformat(event["look_time"]), CLOUDY_HOUR)
         self.assertLess(event["elevation_deg"], 23.2)
         self.assertEqual(event["look_cloud_factor"], 1.0)
+        self.assertLess(event["cloud_factor"], 1.0)
+        self.assertEqual(event["observability"]["interval_cloud_factor"], 1.0)
 
     def test_missing_hour_preserves_the_best_known_look_time(self):
         event = self.venus_event_for_clouds([(5, 0), (7, 100)])
@@ -132,6 +198,8 @@ class TonightTests(unittest.TestCase):
         self.assertEqual(event["look_cloud_factor"], 1.0)
         self.assertIsNone(event["cloud_factor"])
         self.assertEqual(event["cloud_status"], "incomplete")
+        self.assertEqual(event["observability"]["interval_cloud_factor"], 1.0)
+        self.assertGreater(event["observability"]["score"], 0)
 
     def test_clear_fragment_loses_to_a_longer_usable_venus_interval(self):
         event = self.venus_event_for_clouds([(5, 10), (6, 10), (7, 0)])

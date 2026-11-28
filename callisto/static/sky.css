@@ -64,3 +64,5 @@ summary { color: var(--accent); cursor: pointer; min-height: 2.75rem; width: fit
   .location-row button { width: 100%; }
   .event { grid-template-columns: 1fr; }
 }
+
+#download-card { margin-bottom: 1rem; }

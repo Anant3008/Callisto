@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from math import isfinite
+from math import asin, cos, degrees, isfinite, radians, sin, sqrt
 
 from skyfield.api import EarthSatellite, load, wgs84
 from skyfield.constants import DAY_S
@@ -35,6 +35,17 @@ class Observer:
 class SatellitePosition:
     azimuth_deg: float
     elevation_deg: float
+
+    def separation_deg(self, other: "SatellitePosition") -> float:
+        """Return the great-circle angle between two directions at the same site."""
+        elevation = radians(self.elevation_deg)
+        other_elevation = radians(other.elevation_deg)
+        azimuth_delta = radians(other.azimuth_deg - self.azimuth_deg)
+        haversine = (
+            sin((other_elevation - elevation) / 2) ** 2
+            + cos(elevation) * cos(other_elevation) * sin(azimuth_delta / 2) ** 2
+        )
+        return degrees(2 * asin(sqrt(min(1.0, max(0.0, haversine)))))
 
 
 @dataclass(frozen=True)
@@ -100,6 +111,17 @@ def venus_position(
     origin = ephemeris["earth"] + location
     apparent = origin.at(_TIMESCALE.from_datetime(instant)).observe(ephemeris["venus"]).apparent()
     return _direction(apparent)
+
+
+def moon_conditions(
+    observer: Observer, instant: datetime, ephemeris: SpiceKernel
+) -> tuple[SatellitePosition, float]:
+    """Return the local lunar direction and illuminated fraction at look time."""
+    at = _TIMESCALE.from_datetime(instant)
+    location = wgs84.latlon(observer.latitude_deg, observer.longitude_deg, observer.elevation_m)
+    origin = ephemeris["earth"] + location
+    moon = origin.at(at).observe(ephemeris["moon"])
+    return _direction(moon.apparent()), float(moon.fraction_illuminated(ephemeris["sun"]))
 
 
 def satellite_visibility_windows(

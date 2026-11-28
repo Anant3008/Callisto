@@ -13,12 +13,15 @@ from callisto.open_meteo import ForecastUnavailableError, fetch_cloud_forecast
 from callisto.orbit import (
     Observer,
     VisibilityWindow,
+    moon_conditions,
     satellite_direction,
     satellite_windows,
     venus_position,
     venus_visibility_windows,
 )
-from callisto.weather import ForecastDataError, cloud_factor, cloud_look_time
+from callisto.scoring import Observability, lunar_glare, score_window
+from callisto.skyglow import artificial_skyglow
+from callisto.weather import ForecastDataError, cloud_factor, cloud_recommendation, surface_visibility
 
 _NOON = time(12)
 _OVERNIGHT_CUTOFF = time(6)
@@ -51,6 +54,7 @@ class ViewingEvent(BaseModel):
     cloud_status: Literal["available", "incomplete", "unavailable"]
     cloud_factor: float | None
     look_cloud_factor: float | None
+    observability: Observability
 
 
 class TonightResponse(BaseModel):
@@ -121,6 +125,7 @@ def forecast_tonight(selection: TonightRequest) -> TonightResponse:
             except (ForecastDataError, ForecastUnavailableError):
                 pass
 
+        skyglow = artificial_skyglow(observer) if forecast and windows else None
         events = []
         for target, window in windows:
             hours = forecast or []
@@ -128,7 +133,7 @@ def forecast_tonight(selection: TonightRequest) -> TonightResponse:
             cloud_status = "unavailable" if forecast is None else "incomplete"
             if factor is not None:
                 cloud_status = "available"
-            look_time, look_factor = cloud_look_time(
+            look_time, look_factor, interval_start, interval_end = cloud_recommendation(
                 window.start, window.end, window.look_time, hours, _MIN_VIEWING_DURATION[target]
             )
             position = window.position
@@ -138,6 +143,14 @@ def forecast_tonight(selection: TonightRequest) -> TonightResponse:
                 else:
                     assert satellite is not None
                     position = satellite_direction(satellite, observer, look_time)
+            moon, illuminated = moon_conditions(observer, look_time, ephemeris)
+            separation = position.separation_deg(moon)
+            penalty = lunar_glare(moon.elevation_deg, illuminated, separation)
+            observability = score_window(
+                position.elevation_deg, cloud_factor(interval_start, interval_end, hours),
+                penalty, separation, visibility_m=surface_visibility(interval_start, interval_end, hours),
+                skyglow_mcd_m2=skyglow,
+            )
             events.append(ViewingEvent(
                 target=target,
                 window_start=window.start,
@@ -148,9 +161,18 @@ def forecast_tonight(selection: TonightRequest) -> TonightResponse:
                 cloud_status=cloud_status,
                 cloud_factor=factor,
                 look_cloud_factor=look_factor,
+                observability=observability,
             ))
-    events.sort(key=lambda event: event.look_time)
+    events.sort(key=_event_rank)
     return TonightResponse(
         observing_date=observing_date, timezone=selection.timezone,
         iss_status=iss_status, iss_epoch=iss_epoch, events=events,
     )
+
+
+def _event_rank(event: ViewingEvent) -> tuple[int, int, datetime, str, datetime]:
+    score = event.observability.score
+    evidence_order = {"complete": 0, "partial": 1, "unavailable": 3}
+    rank_group = 2 if score == 0 else evidence_order[event.observability.data_status]
+    return (rank_group, -(score or 0),
+            event.window_start, event.target, event.window_end)

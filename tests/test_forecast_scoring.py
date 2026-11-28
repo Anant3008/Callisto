@@ -34,6 +34,23 @@ class ForecastScoringTests(unittest.TestCase):
                 self.assertLessEqual(look, end - minute)
                 self.assertEqual(look < boundary, clear_first)
 
+    def test_prefers_good_visibility_over_clear_but_foggy_air(self):
+        boundary = FIRST_HOUR + HOUR
+        minimum_duration = timedelta(minutes=2)
+        clear_visibility = 30_000
+        for later_cloud in (0, 10):
+            with self.subTest(later_cloud=later_cloud):
+                hours = [
+                    CloudHour(FIRST_HOUR, 0, 0, 0, 0),
+                    CloudHour(boundary, later_cloud, 0, 0, clear_visibility),
+                ]
+                look, factor = cloud_look_time(
+                    FIRST_HOUR, boundary + QUARTER_HOUR,
+                    FIRST_HOUR + QUARTER_HOUR, hours, minimum_duration,
+                )
+                self.assertGreaterEqual(look, boundary)
+                self.assertAlmostEqual(factor, hours[1].factor)
+
     def test_parses_cloud_percentages_and_utc_timestamps(self):
         self.assertEqual(self.hours[0], CloudHour(FIRST_HOUR, 0, 0, 100))
         self.assertIsNone(self.hours[2].mid_pct)
@@ -123,3 +140,12 @@ class ForecastScoringTests(unittest.TestCase):
             with self.subTest(payload=payload):
                 with self.assertRaises(ForecastDataError):
                     parse_cloud_forecast(payload)
+
+    def test_optional_surface_visibility_preserves_cloud_data(self):
+        count = len(self.hours)
+        value = 12_000
+        self.response["hourly"]["visibility"] = [value, -1, True, float("inf"), None][:count]
+        hours = parse_cloud_forecast(self.response)
+        self.assertEqual(hours[0].visibility_m, value)
+        self.assertTrue(all(hour.visibility_m is None for hour in hours[1:]))
+        self.assertEqual(hours[0].factor, self.hours[0].factor)

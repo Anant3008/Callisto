@@ -19,6 +19,15 @@ curl --fail http://127.0.0.1:8000/healthz
 
 The endpoint returns `{"status":"ok"}`. Interactive API docs are at [localhost:8000/docs](http://127.0.0.1:8000/docs).
 
-## Next milestone
+## Local observing forecast
 
-Replay an ISS pass and one bright-planet observation using pinned orbital and ephemeris data. Verify the predicted observing window, direction, and elevation before adding forecast scoring.
+Open [localhost:8000](http://localhost:8000) to find Venus and ISS viewing windows, inspect the score factors, and download a PNG with up to three recommendations.
+
+The score uses Open-Meteo cloud cover and surface visibility. Surface visibility is a proxy for atmospheric transparency. The score uses weather for the recommended interval. A separate cloud outlook covers the full viewing window. Incomplete cloud coverage in the recommended interval leaves the score unreported. Missing surface visibility or atlas coverage marks an available score as partial. Positive complete scores rank ahead of positive partial scores. Zero-score windows appear below both and are excluded from the PNG.
+
+For light-pollution scoring, supply a local WGS84 GeoTIFF with artificial zenith luminance in mcd/m² in band 1. The [Falchi et al. World Atlas](https://doi.org/10.5880/GFZ.1.4.2016.001) is the intended source. Keep the atlas or a compatible crop outside the repository.
+
+```sh
+uv sync --locked --extra skyglow
+CALLISTO_SKYGLOW_RASTER=/path/to/World_Atlas_2015.tif uv run --locked --extra skyglow uvicorn callisto.main:app
+```

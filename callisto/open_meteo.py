@@ -39,7 +39,7 @@ def fetch_cloud_forecast(
     query = urlencode({
         "latitude": observer.latitude_deg,
         "longitude": observer.longitude_deg,
-        "hourly": ",".join(CLOUD_FIELDS),
+        "hourly": ",".join((*CLOUD_FIELDS, "visibility")),
         "timeformat": "unixtime",
         "timezone": "GMT",
         "start_hour": first_hour.strftime("%Y-%m-%dT%H:%M"),

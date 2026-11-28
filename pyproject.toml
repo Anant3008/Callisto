@@ -12,6 +12,11 @@ dependencies = [
     "uvicorn",
 ]
 
+[project.optional-dependencies]
+skyglow = [
+    "rasterio>=1.4.4",
+]
+
 [dependency-groups]
 dev = [
     "httpx2",

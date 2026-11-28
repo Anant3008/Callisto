@@ -51,6 +51,8 @@
     <section class="forecast" aria-labelledby="forecast-title">
       <h2 id="forecast-title">Viewing windows</h2>
       <p id="status" role="status">Choose an observing location to see its forecast.</p>
+      <button type="button" id="download-card" hidden>Download sky card</button>
+      <p id="download-error" role="status" hidden></p>
       <ul id="events" class="event-list"></ul>
       <p id="iss-note" class="source-note" hidden></p>
     </section>
@@ -59,6 +61,7 @@
     <li class="event">
       <div>
         <h3 class="target"></h3>
+        <p class="score"></p>
         <p class="window"></p>
       </div>
       <div class="look">
@@ -68,6 +71,7 @@
       <details>
         <summary>Cloud outlook</summary>
         <p class="conditions"></p>
+        <p class="score-factors"></p>
       </details>
     </li>
   </template>

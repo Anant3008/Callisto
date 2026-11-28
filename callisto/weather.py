@@ -1,8 +1,10 @@
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from math import inf
 
 _HOUR = timedelta(hours=1)
+_CLEAR_VISIBILITY_M = 20_000
 CLOUD_FIELDS = ("cloud_cover_low", "cloud_cover_mid", "cloud_cover_high")
 
 
@@ -16,6 +18,7 @@ class CloudHour:
     low_pct: float | None
     mid_pct: float | None
     high_pct: float | None
+    visibility_m: float | None = None
 
     def __post_init__(self) -> None:
         if self.start.utcoffset() is None:
@@ -36,6 +39,15 @@ class CloudHour:
         return 1 - max(self.low_pct, 0.8 * self.mid_pct, 0.5 * self.high_pct) / 100
 
 
+def transparency_factor(visibility_m: float | None) -> float | None:
+    return None if visibility_m is None else min(1.0, visibility_m / _CLEAR_VISIBILITY_M)
+
+
+def combined_weather_factor(cloud: float, transparency: float | None) -> float:
+    # Surface visibility already reflects some cloud and fog effects.
+    return cloud if transparency is None else min(cloud, transparency)
+
+
 def parse_cloud_forecast(payload: object) -> list[CloudHour]:
     """Decode a single-site Open-Meteo response requested with GMT and Unix times."""
     if not isinstance(payload, dict) or payload.get("error"):
@@ -51,15 +63,22 @@ def parse_cloud_forecast(payload: object) -> list[CloudHour]:
     ):
         raise ForecastDataError("Forecast time and cloud arrays must have matching lengths")
 
+    visibility = hourly.get("visibility")
+    if not isinstance(visibility, list) or len(visibility) != len(times):
+        visibility = [None] * len(times)
+
     hours = []
-    for timestamp, low, mid, high in zip(times, *layers, strict=True):
+    for index, (timestamp, low, mid, high) in enumerate(zip(times, *layers, strict=True)):
         if type(timestamp) is not int:
             raise ForecastDataError("Forecast times must be integer Unix timestamps")
         try:
             start = datetime.fromtimestamp(timestamp, timezone.utc)
         except (OverflowError, OSError, ValueError) as error:
             raise ForecastDataError("Forecast timestamp is out of range") from error
-        hour = CloudHour(start, low, mid, high)
+        surface_distance = visibility[index]
+        if type(surface_distance) not in (int, float) or not 0 <= surface_distance < inf:
+            surface_distance = None
+        hour = CloudHour(start, low, mid, high, surface_distance)
         if hours and hour.start <= hours[-1].start:
             raise ForecastDataError("Forecast times must be strictly increasing")
         hours.append(hour)
@@ -72,6 +91,18 @@ def cloud_factor(start: datetime, end: datetime, hours: Iterable[CloudHour]) -> 
     Each forecast sample applies to its own UTC hour. Return None when any
     part of the window lacks all three cloud layers.
     """
+    return _hourly_average(start, end, hours, lambda hour: hour.factor)
+
+
+def surface_visibility(start: datetime, end: datetime, hours: Iterable[CloudHour]) -> float | None:
+    """Average surface visibility over an interval with complete samples."""
+    return _hourly_average(start, end, hours, lambda hour: hour.visibility_m)
+
+
+def _hourly_average(
+    start: datetime, end: datetime, hours: Iterable[CloudHour],
+    value_at: Callable[[CloudHour], float | None],
+) -> float | None:
     if start.utcoffset() is None or end.utcoffset() is None:
         raise ValueError("The window bounds must be timezone-aware")
     start, end = start.astimezone(timezone.utc), end.astimezone(timezone.utc)
@@ -89,7 +120,7 @@ def cloud_factor(start: datetime, end: datetime, hours: Iterable[CloudHour]) -> 
     while cursor < end:
         hour_start = cursor.replace(minute=0, second=0, microsecond=0)
         hour = by_start.get(hour_start)
-        factor = hour.factor if hour is not None else None
+        factor = value_at(hour) if hour is not None else None
         if factor is None:
             return None
         overlap = min(_HOUR - (cursor - hour_start), end - cursor)
@@ -106,8 +137,35 @@ def cloud_look_time(
     hours: Iterable[CloudHour],
     minimum_duration: timedelta,
 ) -> tuple[datetime, float | None]:
-    """Choose a usable known forecast interval, even with incomplete coverage."""
-    segments: list[tuple[datetime, datetime, float]] = []
+    look_time, factor, _, _ = cloud_recommendation(start, end, geometric_peak, hours, minimum_duration)
+    return look_time, factor
+
+
+def cloud_recommendation(
+    start: datetime,
+    end: datetime,
+    geometric_peak: datetime,
+    hours: Iterable[CloudHour],
+    minimum_duration: timedelta,
+) -> tuple[datetime, float | None, datetime, datetime]:
+    """Return the look time, its point factor, and bounds of the scored interval."""
+    look_time, factor, left, right = _choose_cloud_segment(
+        start, end, geometric_peak, hours, minimum_duration
+    )
+    duration = min(minimum_duration, right - left)
+    interval_start = min(max(left, look_time - duration / 2), right - duration)
+    return look_time, factor, interval_start, interval_start + duration
+
+
+def _choose_cloud_segment(
+    start: datetime,
+    end: datetime,
+    geometric_peak: datetime,
+    hours: Iterable[CloudHour],
+    minimum_duration: timedelta,
+) -> tuple[datetime, float | None, datetime, datetime]:
+    """Choose a usable known forecast segment, even with incomplete coverage."""
+    segments: list[tuple[datetime, datetime, float, float | None]] = []
     for hour in sorted(hours, key=lambda item: item.start):
         if hour.start >= end:
             continue
@@ -116,9 +174,10 @@ def cloud_look_time(
         factor = hour.factor
         if left >= right or factor is None:
             continue
-        if segments and segments[-1][1:] == (left, factor):
-            left, _, _ = segments.pop()
-        segments.append((left, right, factor))
+        transparency = transparency_factor(hour.visibility_m)
+        if segments and segments[-1][1:] == (left, factor, transparency):
+            left, _, _, _ = segments.pop()
+        segments.append((left, right, factor, transparency))
 
     margin = min(minimum_duration, end - start) / 2
     peak = min(geometric_peak, end - margin)
@@ -126,19 +185,28 @@ def cloud_look_time(
     if not candidates:
         # Venus and ISS minimum durations are shorter than one forecast hour.
         # A usable mixed interval can therefore span two clipped hourly samples.
-        for (left, boundary, first), (following, right, second) in zip(segments, segments[1:]):
+        for first_segment, second_segment in zip(segments, segments[1:]):
+            left, boundary, first, first_transparency = first_segment
+            following, right, second, second_transparency = second_segment
             if following != boundary or right - left < minimum_duration:
                 continue
             latest = right - margin
-            if first >= second or boundary > latest:
-                return min(left + (boundary - left) / 2, latest), first
-            return max(boundary, min(peak, latest)), second
-        factor = next((factor for left, right, factor in segments if left <= peak < right), None)
-        return peak, factor
+            first_weather = combined_weather_factor(first, first_transparency)
+            second_weather = combined_weather_factor(second, second_transparency)
+            if first_weather >= second_weather or boundary > latest:
+                return min(left + (boundary - left) / 2, latest), first, left, right
+            return max(boundary, min(peak, latest)), second, left, right
+        factor = next((factor for left, right, factor, _ in segments if left <= peak < right), None)
+        return peak, factor, start, end
 
-    left, right, factor = max(
+    left, right, factor, _ = max(
         candidates,
-        key=lambda item: (item[2], item[0] <= peak < item[1], item[1] - item[0]),
+        key=lambda item: (
+            combined_weather_factor(item[2], item[3]),
+            item[3] is not None,
+            item[0] <= peak < item[1],
+            item[1] - item[0],
+        ),
     )
     look_time = min(peak, right - margin) if left <= peak < right else left + (right - left) / 2
-    return look_time, factor
+    return look_time, factor, left, right

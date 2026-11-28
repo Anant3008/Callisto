@@ -92,7 +92,7 @@ class OpenMeteoTests(unittest.TestCase):
         self.assertEqual(parse_qs(url.query), {
             "latitude": ["51.4779"],
             "longitude": ["0.0"],
-            "hourly": ["cloud_cover_low,cloud_cover_mid,cloud_cover_high"],
+            "hourly": ["cloud_cover_low,cloud_cover_mid,cloud_cover_high,visibility"],
             "timeformat": ["unixtime"],
             "timezone": ["GMT"],
             "start_hour": ["2024-01-01T00:00"],

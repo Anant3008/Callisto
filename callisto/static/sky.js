@@ -16,6 +16,8 @@ const submit = document.querySelector("#submit");
 const status = document.querySelector("#status");
 const list = document.querySelector("#events");
 const issNote = document.querySelector("#iss-note");
+const downloadCard = document.querySelector("#download-card");
+const downloadError = document.querySelector("#download-error");
 const template = document.querySelector("#event-template");
 
 fields.elements.timezone.value = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
@@ -33,6 +35,9 @@ form.addEventListener("submit", async (event) => {
   };
   submit.disabled = true;
   status.textContent = `Checking the sky for ${label}…`;
+  downloadCard.hidden = true;
+  downloadCard.onclick = null;
+  downloadError.hidden = true;
   list.replaceChildren();
   issNote.hidden = true;
 
@@ -68,6 +73,7 @@ function render(result, label) {
     ? `${label} · Night of ${night} · ${result.timezone}`
     : `No viewing windows remain for the available targets in ${label} for the night of ${night}.`;
 
+  const shareRows = [];
   for (const event of result.events) {
     const item = template.content.cloneNode(true);
     item.querySelector(".target").textContent = event.target;
@@ -84,8 +90,46 @@ function render(result, label) {
       ? "Complete cloud-layer data is unavailable for this window."
       : `Average for this window: ${event.cloud_factor.toFixed(2)}.`;
     item.querySelector(".conditions").textContent = `${lookConditions} ${windowConditions} Source: Open-Meteo.`;
+    const {
+      score, elevation_factor: elevationFactor, moonlight_penalty: moonlightPenalty,
+      moon_separation_deg: moonSeparation, data_status: dataStatus,
+      transparency_factor: transparency, skyglow_factor: skyglow,
+      interval_cloud_factor: intervalCloud,
+    } = event.observability;
+    item.querySelector(".score").textContent = score === null
+      ? "Viewing score unavailable · Incomplete cloud data for the recommended interval"
+      : `Preliminary viewing score · ${score}/100${dataStatus === "partial" ? " · Partial data" : ""}`;
+    const percent = (factor) => `${Math.round(factor * 100)}%`;
+    const scoreFactors = item.querySelector(".score-factors");
+    scoreFactors.hidden = score === null;
+    if (score !== null) {
+      scoreFactors.textContent = `Relative viewing score combines an elevation factor of ${percent(elevationFactor)}, `
+        + `a recommended-interval cloud factor of ${percent(intervalCloud)}, and a moonlight penalty of ${percent(moonlightPenalty)}. `
+        + `The Moon is ${Math.round(moonSeparation)}° away from the target at the recommended time. `
+        + (transparency == null ? "Surface visibility unavailable. " : `Surface visibility factor ${percent(transparency)} (Open-Meteo proxy). `)
+        + (skyglow == null ? "Atlas skyglow unavailable." : `Skyglow factor ${percent(skyglow)} (World Atlas, Falchi et al.).`);
+    }
+    if (score !== 0 && shareRows.length < 3) {
+      shareRows.push({
+        target: event.target,
+        look: item.querySelector(".look-time").textContent,
+        direction: item.querySelector(".direction").textContent,
+        score: item.querySelector(".score").textContent,
+      });
+    }
     list.append(item);
   }
+  downloadCard.hidden = shareRows.length === 0;
+  downloadError.hidden = true;
+  downloadCard.onclick = shareRows.length ? () => {
+    try {
+      saveSkyCard(label, result.observing_date, result.timezone, shareRows);
+      downloadError.hidden = true;
+    } catch {
+      downloadError.textContent = "The sky card could not be downloaded.";
+      downloadError.hidden = false;
+    }
+  } : null;
   issNote.hidden = ["ready", "not_checked"].includes(result.iss_status);
   issNote.textContent = result.iss_status === "stale"
     ? "ISS predictions are unavailable tonight because the cached orbital data is too old."
@@ -97,4 +141,42 @@ function cloudSummary(event) {
   if (event.look_cloud_factor < 0.4) return "Clouds may limit the view";
   if (event.look_cloud_factor < 0.75) return "Mixed cloud conditions";
   return "Favorable cloud forecast";
+}
+
+
+function saveSkyCard(label, date, timezone, rows) {
+  const canvas = document.createElement("canvas");
+  const width = 1000;
+  const rowHeight = 170;
+  canvas.width = width;
+  canvas.height = 224 + rowHeight * rows.length;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#090e20";
+  ctx.fillRect(0, 0, width, canvas.height);
+  ctx.fillStyle = "#b9b2ff";
+  ctx.font = "bold 25px sans-serif";
+  ctx.fillText("CALLISTO", 58, 65);
+  ctx.fillStyle = "#f2f0ff";
+  ctx.font = "bold 60px serif";
+  ctx.fillText("Tonight’s sky", 54, 134);
+  ctx.font = "24px sans-serif";
+  ctx.fillText(`${label} · ${date} · ${timezone}`, 58, 177, 884);
+
+  rows.forEach((row, index) => {
+    const top = 210 + index * rowHeight;
+    ctx.fillStyle = "#181f38";
+    ctx.fillRect(54, top, 892, rowHeight - 14);
+    ctx.fillStyle = "#f2f0ff";
+    ctx.font = "bold 32px sans-serif";
+    ctx.fillText(row.target, 82, top + 40);
+    ctx.font = "24px sans-serif";
+    ctx.fillText(row.look, 82, top + 75, 830);
+    ctx.fillText(row.direction, 82, top + 104, 830);
+    ctx.fillStyle = "#b9b2ff";
+    ctx.fillText(row.score, 82, top + 136, 830);
+  });
+  const link = document.createElement("a");
+  link.href = canvas.toDataURL("image/png");
+  link.download = `callisto-${date}.png`;
+  link.click();
 }
