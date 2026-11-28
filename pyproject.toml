@@ -6,5 +6,11 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi",
+    "skyfield>=1.55",
     "uvicorn",
+]
+
+[dependency-groups]
+dev = [
+    "skyfield-data>=7.0.0",
 ]

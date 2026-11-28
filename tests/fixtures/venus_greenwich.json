@@ -1,0 +1,21 @@
+{
+  "ephemeris": "JPL DE421",
+  "reference_method": "Astropy 7.2.4 get_body with the same DE421 kernel and a WGS84 observer, transformed to unrefracted AltAz. Threshold crossings bracketed at five-minute intervals and bisected.",
+  "observer": {"latitude_deg": 51.4779, "longitude_deg": 0, "elevation_m": 0},
+  "evening": {
+    "start": "2023-06-04T19:00:00Z",
+    "end": "2023-06-05T03:00:00Z",
+    "window_start": "2023-06-04T20:56:30.296Z",
+    "window_end": "2023-06-04T22:07:59.210Z",
+    "direction_utc": "2023-06-04T21:30:00Z",
+    "reference_look_utc": "2023-06-04T21:30:00.500Z",
+    "azimuth_deg": 287.19711305,
+    "elevation_deg": 15.53399763
+  },
+  "morning": {
+    "start": "2023-09-03T23:00:00Z",
+    "end": "2023-09-04T09:00:00Z",
+    "window_start": "2023-09-04T04:10:44.841Z",
+    "window_end": "2023-09-04T04:42:13.023Z"
+  }
+}

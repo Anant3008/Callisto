@@ -1,0 +1,21 @@
+{
+  "tle_source": "https://rhodesmill.org/skyfield/earth-satellites.html#finding-when-a-satellite-rises-and-sets",
+  "reference_method": "Astropy 7.2.4 and SGP4 2.27. Propagate at each UTC timestamp, transform TEME to geocentric ITRS using bundled IERS data, subtract the WGS84 observer position, then transform topocentric ITRS to unrefracted AltAz.",
+  "reference_docs": "https://docs.astropy.org/en/stable/coordinates/satellites.html",
+  "angular_tolerance_deg": 0.01,
+  "tolerance_rationale": "Tolerance applies to angular separation on the sky, including near the zenith. It allows differences in Earth-orientation tables while detecting coordinate and unit errors. This is a cross-library tolerance, not an estimate of orbital prediction accuracy.",
+  "tle": [
+    "1 25544U 98067A   14020.93268519  .00009878  00000-0  18200-3 0  5082",
+    "2 25544  51.6498 109.4756 0003572  55.9686 274.8005 15.49815350868473"
+  ],
+  "observer": {"latitude_deg": 40.8939, "longitude_deg": -83.8917, "elevation_m": 0},
+  "samples": [
+    {"utc": "2014-01-23T06:20:00Z", "azimuth_deg": 223.57007848, "elevation_deg": -5.31323907},
+    {"utc": "2014-01-23T06:25:37Z", "azimuth_deg": 203.09869769, "elevation_deg": 30.13456411},
+    {"utc": "2014-01-23T06:26:58Z", "azimuth_deg": 139.14605805, "elevation_deg": 54.35533902},
+    {"utc": "2014-01-23T06:28:19Z", "azimuth_deg": 75.97677478, "elevation_deg": 30.02531233},
+    {"utc": "2014-01-23T12:54:56Z", "azimuth_deg": 308.71100630, "elevation_deg": 30.09121272},
+    {"utc": "2014-01-23T12:56:27Z", "azimuth_deg": 38.90684782, "elevation_deg": 85.74292348},
+    {"utc": "2014-01-23T12:57:58Z", "azimuth_deg": 123.89768684, "elevation_deg": 29.90226710}
+  ]
+}
