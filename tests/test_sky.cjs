@@ -4,7 +4,7 @@ const { join } = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
-function setupRender() {
+function setupRender(fetch) {
   const nodes = new Map();
   function querySelector(selector) {
     if (!nodes.has(selector)) nodes.set(selector, {});
@@ -21,7 +21,7 @@ function setupRender() {
     toDataURL: () => "data:image/png;base64,fixture",
   };
   const context = vm.createContext({
-    document: { querySelector, createElement: (tag) => tag === "canvas" ? canvas : anchor },
+    fetch, document: { querySelector, createElement: (tag) => tag === "canvas" ? canvas : anchor },
   });
   vm.runInContext(readFileSync(join(__dirname, "../callisto/static/sky.js"), "utf8"), context);
   return { render: context.render, querySelector, drawn, anchor };
@@ -38,7 +38,7 @@ test("London's repeated local hour has distinct offsets on the event card", () =
   }, "Greenwich");
   const [start, end] = querySelector(".window").textContent.split(" – ");
   assert.notEqual(start, end);
-  assert.ok(querySelector(".look-time").textContent.includes(end));
+  assert.ok(querySelector(".exact-look-time").textContent.includes(end));
 });
 
 test("the card distinguishes a zero viewing score from missing cloud data", () => {
@@ -76,11 +76,60 @@ test("the share card includes the top three windows and their evidence status", 
   button.onclick();
   assert.deepEqual(drawn.filter((line) => ["Overcast", "Venus", "ISS", "Excluded"].includes(line)),
     ["Venus", "ISS", "Venus"]);
-  assert.ok(drawn.some((line) => line.includes("Partial data")));
+  assert.ok(drawn.some((line) => line.includes("Worth a try if the sky is clear")));
   assert.equal(anchor.download, "callisto-2026-10-24.png");
   assert.ok(anchor.clicked);
   render({ ...result, events: [events[0]] }, "Custom location");
   assert.match(querySelector(".score").textContent, /0\/100/);
   assert.equal(button.hidden, true);
   assert.equal(button.onclick, null);
+});
+
+test("an ISS card can compare sites and show the reachable window", async () => {
+  const instant = "2014-01-23T11:18:22Z";
+  const event = {
+    target: "ISS", window_start: instant, window_end: "2014-01-23T11:21:48Z",
+    look_time: "2014-01-23T11:20:00Z", azimuth_deg: 90, elevation_deg: 20,
+    look_cloud_factor: 1, cloud_factor: 1,
+    observability: { score: 30, interval_cloud_factor: 1, elevation_factor: 0.34,
+      moonlight_penalty: 0, moon_separation_deg: 90 },
+  };
+  const location = { latitude: 40.8939, longitude: -83.8917, timezone: "America/New_York" };
+  const { render, querySelector } = setupRender(async (url, options) => {
+    assert.equal(url, "/v1/nearby");
+    assert.deepEqual(JSON.parse(options.body), { ...location, pass_start: instant });
+    return { ok: true, json: async () => ({
+      status: "go", site: { name: "Replay site", travel_seconds: 900 },
+      score_gain: 19, departure_time: "2014-01-23T11:00:00Z",
+      ready_time: "2014-01-23T11:16:00Z", event,
+    }) };
+  });
+  render({ timezone: location.timezone, observing_date: "2014-01-22", iss_status: "ready", nearby_available: true,
+    events: [event] }, "Home", location);
+  const button = querySelector(".nearby-button");
+  assert.equal(button.hidden, false);
+  await button.onclick();
+  assert.match(querySelector(".nearby-result").textContent, /Replay site.*better view.*Leave.*look/i);
+  assert.match(querySelector(".direction").textContent, /Face east/);
+});
+
+test("the main card gives a plain-English verdict and hides unsupported nearby trips", () => {
+  const { render, querySelector } = setupRender();
+  const time = "2026-10-25T00:30:00Z";
+  const event = {
+    target: "ISS", window_start: time, window_end: time, look_time: time,
+    azimuth_deg: 315, elevation_deg: 43, look_cloud_factor: 1, cloud_factor: 1,
+    observability: { score: 61, interval_cloud_factor: 1, elevation_factor: 0.68,
+      moonlight_penalty: 0, moon_separation_deg: 90, transparency_factor: 1, data_status: "complete" },
+  };
+  const place = { latitude: 51.4779, longitude: 0, timezone: "Europe/London" };
+  querySelector(".nearby-button").hidden = true;
+  render({ timezone: place.timezone, observing_date: "2026-10-24", iss_status: "ready",
+    nearby_available: false, events: [event] }, "Greenwich", place);
+  assert.equal(querySelector(".target").textContent, "International Space Station");
+  assert.equal(querySelector(".verdict").textContent, "Worth a look");
+  assert.match(querySelector(".direction").textContent, /northwest.*halfway/i);
+  assert.equal(querySelector(".nearby-button").hidden, true);
+  assert.match(querySelector("#nearby-note").textContent, /Nearby suggestions aren’t available here/);
+  assert.ok(!querySelector(".look-time").textContent.includes("GMT"));
 });

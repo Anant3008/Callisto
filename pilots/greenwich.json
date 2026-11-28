@@ -1,0 +1,27 @@
+{
+  "origin": {
+    "latitude": 51.478235,
+    "longitude": -0.014096,
+    "timezone": "Europe/London"
+  },
+  "sites": [
+    {
+      "id": "blackheath",
+      "name": "Blackheath near Charlton Way",
+      "latitude": 51.4721,
+      "longitude": 0.0006,
+      "travel_seconds": 1560,
+      "opens_at": "2026-11-28T00:00:00Z",
+      "closes_at": "2026-12-05T00:00:00Z"
+    },
+    {
+      "id": "charlton-park",
+      "name": "Charlton Park",
+      "latitude": 51.4801,
+      "longitude": 0.0384,
+      "travel_seconds": 3660,
+      "opens_at": "2026-11-28T00:00:00Z",
+      "closes_at": "2026-12-05T00:00:00Z"
+    }
+  ]
+}

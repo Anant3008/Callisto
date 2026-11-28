@@ -5,6 +5,7 @@ from fastapi import FastAPI, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from callisto.nearby import NearbyRequest, NearbyResponse, mark_nearby_availability, plan_nearby
 from callisto.tonight import TonightRequest, TonightResponse, forecast_tonight
 
 _STATIC = Path(__file__).with_name("static")
@@ -25,7 +26,15 @@ def home() -> FileResponse:
 @app.post("/v1/tonight")
 def tonight(selection: TonightRequest, response: Response) -> TonightResponse:
     response.headers["Cache-Control"] = "no-store"
-    return forecast_tonight(selection)
+    forecast = forecast_tonight(selection)
+    mark_nearby_availability(selection, forecast)
+    return forecast
+
+
+@app.post("/v1/nearby")
+def nearby(selection: NearbyRequest, response: Response) -> NearbyResponse:
+    response.headers["Cache-Control"] = "no-store"
+    return plan_nearby(selection)
 
 
 @app.get("/healthz", tags=["system"])

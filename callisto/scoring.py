@@ -1,7 +1,7 @@
 from math import radians, sin
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
 
 from callisto.weather import combined_weather_factor, transparency_factor
 
@@ -20,6 +20,17 @@ class Observability(BaseModel):
     transparency_factor: float | None
     skyglow_factor: float | None
     data_status: Literal["complete", "partial", "unavailable"]
+
+    @computed_field
+    @property
+    def poor_viewing_reason(self) -> Literal["cloud", "haze", "score"] | None:
+        if self.score is None:
+            return None
+        if self.interval_cloud_factor is not None and self.interval_cloud_factor <= 0.25:
+            return "cloud"
+        if self.transparency_factor is not None and self.transparency_factor <= 0.25:
+            return "haze"
+        return "score" if self.score == 0 else None
 
 
 def lunar_glare(altitude_deg: float, illuminated_fraction: float, separation_deg: float) -> float:

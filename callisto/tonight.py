@@ -5,7 +5,8 @@ from typing import Literal
 from zoneinfo import ZoneInfo, available_timezones
 
 from pydantic import BaseModel, Field, field_validator
-from skyfield.api import load_file
+from skyfield.api import EarthSatellite, load_file
+from skyfield.jpllib import SpiceKernel
 
 from callisto.celestrak import OrbitalDataError, parse_iss_csv
 from callisto.iss_cache import iss_cache_path
@@ -21,7 +22,7 @@ from callisto.orbit import (
 )
 from callisto.scoring import Observability, lunar_glare, score_window
 from callisto.skyglow import artificial_skyglow
-from callisto.weather import ForecastDataError, cloud_factor, cloud_recommendation, surface_visibility
+from callisto.weather import CloudHour, ForecastDataError, cloud_factor, cloud_recommendation, surface_visibility
 
 _NOON = time(12)
 _OVERNIGHT_CUTOFF = time(6)
@@ -55,6 +56,8 @@ class ViewingEvent(BaseModel):
     cloud_factor: float | None
     look_cloud_factor: float | None
     observability: Observability
+    nearby_available: bool = False
+    scored_from: datetime | None = Field(default=None, exclude=True)
 
 
 class TonightResponse(BaseModel):
@@ -63,10 +66,15 @@ class TonightResponse(BaseModel):
     iss_status: Literal["ready", "stale", "unavailable", "not_checked"]
     iss_epoch: datetime | None
     events: list[ViewingEvent]
+    nearby_available: bool = False
 
 
 def utc_now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def open_ephemeris() -> SpiceKernel:
+    return load_file(str(files("skyfield_data").joinpath("data/de421.bsp")))
 
 
 def forecast_tonight(selection: TonightRequest) -> TonightResponse:
@@ -92,8 +100,7 @@ def forecast_tonight(selection: TonightRequest) -> TonightResponse:
     iss_epoch = None
     satellite = None
     windows: list[tuple[Literal["ISS", "Venus"], VisibilityWindow]] = []
-    kernel_path = str(files("skyfield_data").joinpath("data/de421.bsp"))
-    with closing(load_file(kernel_path)) as ephemeris:
+    with closing(open_ephemeris()) as ephemeris:
         windows.extend(("Venus", window) for window in venus_visibility_windows(
             observer, start, end, ephemeris
         ))
@@ -126,47 +133,57 @@ def forecast_tonight(selection: TonightRequest) -> TonightResponse:
                 pass
 
         skyglow = artificial_skyglow(observer) if forecast and windows else None
-        events = []
-        for target, window in windows:
-            hours = forecast or []
-            factor = cloud_factor(window.start, window.end, hours)
-            cloud_status = "unavailable" if forecast is None else "incomplete"
-            if factor is not None:
-                cloud_status = "available"
-            look_time, look_factor, interval_start, interval_end = cloud_recommendation(
-                window.start, window.end, window.look_time, hours, _MIN_VIEWING_DURATION[target]
-            )
-            position = window.position
-            if look_time != window.look_time:
-                if target == "Venus":
-                    position = venus_position(observer, look_time, ephemeris)
-                else:
-                    assert satellite is not None
-                    position = satellite_direction(satellite, observer, look_time)
-            moon, illuminated = moon_conditions(observer, look_time, ephemeris)
-            separation = position.separation_deg(moon)
-            penalty = lunar_glare(moon.elevation_deg, illuminated, separation)
-            observability = score_window(
-                position.elevation_deg, cloud_factor(interval_start, interval_end, hours),
-                penalty, separation, visibility_m=surface_visibility(interval_start, interval_end, hours),
-                skyglow_mcd_m2=skyglow,
-            )
-            events.append(ViewingEvent(
-                target=target,
-                window_start=window.start,
-                window_end=window.end,
-                look_time=look_time,
-                azimuth_deg=position.azimuth_deg,
-                elevation_deg=position.elevation_deg,
-                cloud_status=cloud_status,
-                cloud_factor=factor,
-                look_cloud_factor=look_factor,
-                observability=observability,
-            ))
+        events = [
+            evaluate_window(target, window, observer, ephemeris, satellite, forecast, skyglow)
+            for target, window in windows
+        ]
     events.sort(key=_event_rank)
     return TonightResponse(
         observing_date=observing_date, timezone=selection.timezone,
         iss_status=iss_status, iss_epoch=iss_epoch, events=events,
+    )
+
+
+def evaluate_window(
+    target: Literal["ISS", "Venus"], window: VisibilityWindow, observer: Observer,
+    ephemeris: SpiceKernel, satellite: EarthSatellite | None, forecast: list[CloudHour] | None,
+    skyglow: float | None,
+) -> ViewingEvent:
+    hours = forecast or []
+    factor = cloud_factor(window.start, window.end, hours)
+    cloud_status = "unavailable" if forecast is None else "incomplete"
+    if factor is not None:
+        cloud_status = "available"
+    look_time, look_factor, interval_start, interval_end = cloud_recommendation(
+        window.start, window.end, window.look_time, hours, _MIN_VIEWING_DURATION[target]
+    )
+    position = window.position
+    if look_time != window.look_time:
+        if target == "Venus":
+            position = venus_position(observer, look_time, ephemeris)
+        else:
+            assert satellite is not None
+            position = satellite_direction(satellite, observer, look_time)
+    moon, illuminated = moon_conditions(observer, look_time, ephemeris)
+    separation = position.separation_deg(moon)
+    penalty = lunar_glare(moon.elevation_deg, illuminated, separation)
+    observability = score_window(
+        position.elevation_deg, cloud_factor(interval_start, interval_end, hours),
+        penalty, separation, visibility_m=surface_visibility(interval_start, interval_end, hours),
+        skyglow_mcd_m2=skyglow,
+    )
+    return ViewingEvent(
+        target=target,
+        window_start=window.start,
+        window_end=window.end,
+        look_time=look_time,
+        azimuth_deg=position.azimuth_deg,
+        elevation_deg=position.elevation_deg,
+        cloud_status=cloud_status,
+        cloud_factor=factor,
+        look_cloud_factor=look_factor,
+        observability=observability,
+        scored_from=interval_start,
     )
 
 

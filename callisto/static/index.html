@@ -17,12 +17,13 @@
     <section class="hero" aria-labelledby="headline">
       <div class="hero-content">
         <h1 id="headline">What can I see tonight?</h1>
-        <p>Find when and where to look for the ISS and Venus.</p>
+        <p>Find out what’s worth a look, when to step outside, and which way to face.</p>
         <form id="location-form">
           <label for="site">Observing location</label>
           <div class="location-row">
             <select id="site" name="site">
               <option value="greenwich">Greenwich, United Kingdom</option>
+              <option value="greenwich-station">Greenwich station, London</option>
               <option value="delhi">New Delhi, India</option>
               <option value="singapore">Singapore</option>
               <option value="sydney">Sydney, Australia</option>
@@ -31,6 +32,8 @@
             </select>
             <button type="submit" id="submit">Show tonight</button>
           </div>
+          <button type="button" id="locate" class="secondary" hidden>Use my location</button>
+          <p id="location-help" role="status" hidden></p>
           <div class="night-option">
             <label for="night">Observing night</label>
             <select id="night" name="night">
@@ -49,30 +52,38 @@
       </div>
     </section>
     <section class="forecast" aria-labelledby="forecast-title">
-      <h2 id="forecast-title">Viewing windows</h2>
+      <h2 id="forecast-title">Your sky forecast</h2>
       <p id="status" role="status">Choose an observing location to see its forecast.</p>
-      <button type="button" id="download-card" hidden>Download sky card</button>
-      <p id="download-error" role="status" hidden></p>
       <ul id="events" class="event-list"></ul>
+      <p id="nearby-note" class="source-note" hidden></p>
+      <button type="button" id="download-card" class="secondary" hidden>Download sky card</button>
+      <p id="download-error" role="status" hidden></p>
       <p id="iss-note" class="source-note" hidden></p>
     </section>
   </main>
   <template id="event-template">
     <li class="event">
       <div>
+        <p class="verdict"></p>
         <h3 class="target"></h3>
-        <p class="score"></p>
-        <p class="window"></p>
+        <p class="viewing-note"></p>
       </div>
       <div class="look">
-        <p class="direction"></p>
         <p class="look-time"></p>
+        <p class="direction"></p>
       </div>
       <details>
-        <summary>Cloud outlook</summary>
+        <summary>Forecast details</summary>
+        <p class="exact-look-time"></p>
+        <p class="window"></p>
         <p class="conditions"></p>
+        <p class="score"></p>
         <p class="score-factors"></p>
       </details>
+      <div class="nearby" hidden>
+        <button type="button" class="nearby-button secondary" hidden>Compare nearby sites</button>
+        <p class="nearby-result" role="status" hidden></p>
+      </div>
     </li>
   </template>
 </body>
