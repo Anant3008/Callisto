@@ -6,10 +6,10 @@ from typing import Literal
 from pydantic import BaseModel
 from skyfield.jpllib import SpiceKernel
 
-from callisto.detection import twilight_limiting_v_magnitude_at_eye
-from callisto.orbit import Observer, solar_direction, venus_observation
-from callisto.photometry import REFERENCE_V_EXTINCTION_MAG_PER_AIRMASS, optical_airmass
-from callisto.twilight import estimate_twilight_reference
+from callisto.astronomy.detection import twilight_limiting_v_magnitude_at_eye
+from callisto.astronomy.orbit import Observer, solar_direction, venus_observation
+from callisto.astronomy.photometry import REFERENCE_V_EXTINCTION_MAG_PER_AIRMASS, optical_airmass
+from callisto.astronomy.twilight import estimate_twilight_reference
 
 _SAMPLE_STEP = timedelta(minutes=5)
 _MAX_GRID_STEPS = 24

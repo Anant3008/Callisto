@@ -12,7 +12,7 @@ from skyfield.magnitudelib import planetary_magnitude
 from skyfield.positionlib import Astrometric, ICRF
 from skyfield.searchlib import find_discrete, find_maxima, find_minima
 
-from callisto.photometry import venus_visual_magnitude
+from callisto.astronomy.photometry import venus_visual_magnitude
 
 _TIMESCALE = load.timescale(builtin=True)
 _EDGE_INSET = timedelta(seconds=0.5)

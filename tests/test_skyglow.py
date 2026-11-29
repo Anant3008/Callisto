@@ -10,8 +10,8 @@ try:
 except ImportError:
     rasterio = None
 
-from callisto.orbit import Observer
-from callisto.skyglow import artificial_skyglow
+from callisto.astronomy.orbit import Observer
+from callisto.providers.skyglow import artificial_skyglow
 
 PIXEL_SIZE = 1
 NODATA = -9999

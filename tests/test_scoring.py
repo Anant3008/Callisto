@@ -1,7 +1,7 @@
 import unittest
 
-from callisto.orbit import SatellitePosition
-from callisto.scoring import lunar_glare, score_window
+from callisto.astronomy.orbit import SatellitePosition
+from callisto.conditions.scoring import lunar_glare, score_window
 
 HIGH_ELEVATION = 90
 LOW_ELEVATION = 30

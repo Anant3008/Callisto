@@ -6,10 +6,10 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from callisto import nearby, tonight
+from callisto.conditions.weather import CloudHour
 from callisto.main import app
-from callisto.tonight import TonightRequest
-from callisto.weather import CloudHour
+from callisto.planning import nearby, tonight
+from callisto.planning.tonight import TonightRequest
 
 ELEMENTS = Path(__file__).parent / "fixtures" / "celestrak_iss.csv"
 NOW = datetime(2014, 1, 23, 11, 0, tzinfo=timezone.utc)

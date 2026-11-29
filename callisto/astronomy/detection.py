@@ -3,7 +3,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from callisto.photometry import (
+from callisto.astronomy.photometry import (
     REFERENCE_V_EXTINCTION_MAG_PER_AIRMASS,
     Photometry,
     reference_natural_sky_mcd_m2,

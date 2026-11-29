@@ -9,11 +9,8 @@ from pydantic import BaseModel, Field, field_validator
 from skyfield.api import EarthSatellite, load_file
 from skyfield.jpllib import SpiceKernel
 
-from callisto.celestrak import OrbitalDataError, parse_iss_csv
-from callisto.detection import DetectionEstimate, estimate_dark_sky_detection
-from callisto.iss_cache import iss_cache_path, iss_valid_interval
-from callisto.open_meteo import ForecastUnavailableError, fetch_cloud_forecast
-from callisto.orbit import (
+from callisto.astronomy.detection import DetectionEstimate, estimate_dark_sky_detection
+from callisto.astronomy.orbit import (
     Observer,
     Planet,
     VisibilityWindow,
@@ -25,14 +22,17 @@ from callisto.orbit import (
     solar_direction,
     venus_visibility_windows,
 )
-from callisto.photometry import ISSBrightness, Photometry, estimate_iss_brightness, estimate_photometry
-from callisto.scoring import Observability, lunar_glare, score_window
-from callisto.skyglow import artificial_skyglow
-from callisto.twilight import TwilightReference, estimate_twilight_reference
-from callisto.venus_timing import VenusTimingComparison, compare_venus_twilight_times
-from callisto.weather import (
+from callisto.astronomy.photometry import ISSBrightness, Photometry, estimate_iss_brightness, estimate_photometry
+from callisto.astronomy.twilight import TwilightReference, estimate_twilight_reference
+from callisto.conditions.scoring import Observability, lunar_glare, score_window
+from callisto.conditions.weather import (
     CloudHour, ForecastDataError, choose_cloud_segment, cloud_factor, scored_interval, surface_visibility,
 )
+from callisto.planning.venus_timing import VenusTimingComparison, compare_venus_twilight_times
+from callisto.providers.celestrak import OrbitalDataError, parse_iss_csv
+from callisto.providers.iss_cache import iss_cache_path, iss_valid_interval
+from callisto.providers.open_meteo import ForecastUnavailableError, fetch_cloud_forecast
+from callisto.providers.skyglow import artificial_skyglow
 
 _NOON = time(12)
 _OVERNIGHT_CUTOFF = time(6)

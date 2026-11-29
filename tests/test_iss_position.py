@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from math import atan2, cos, degrees, radians, sin, sqrt
 from pathlib import Path
 
-from callisto.orbit import Observer, satellite_position
+from callisto.astronomy.orbit import Observer, satellite_position
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "iss_bluffton.json"
 

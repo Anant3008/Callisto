@@ -5,8 +5,8 @@ from fastapi import FastAPI, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from callisto.nearby import NearbyRequest, NearbyResponse, mark_nearby_availability, plan_nearby
-from callisto.tonight import TonightRequest, TonightResponse, forecast_tonight
+from callisto.planning.nearby import NearbyRequest, NearbyResponse, mark_nearby_availability, plan_nearby
+from callisto.planning.tonight import TonightRequest, TonightResponse, forecast_tonight
 
 _STATIC = Path(__file__).with_name("static")
 

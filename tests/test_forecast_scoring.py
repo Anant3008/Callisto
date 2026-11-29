@@ -4,7 +4,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from callisto.weather import CloudHour, ForecastDataError, cloud_factor, cloud_look_time, parse_cloud_forecast
+from callisto.conditions.weather import CloudHour, ForecastDataError, cloud_factor, cloud_look_time, parse_cloud_forecast
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "open_meteo_cloud_cover.json"
 FIRST_HOUR = datetime(2024, 1, 1, tzinfo=timezone.utc)

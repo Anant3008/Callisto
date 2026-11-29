@@ -5,11 +5,11 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from callisto import tonight
+from callisto.astronomy.orbit import SatellitePosition, VisibilityWindow
+from callisto.conditions.weather import CloudHour
 from callisto.main import app
-from callisto.open_meteo import ForecastUnavailableError
-from callisto.orbit import SatellitePosition, VisibilityWindow
-from callisto.weather import CloudHour
+from callisto.planning import tonight
+from callisto.providers.open_meteo import ForecastUnavailableError
 
 FIXTURE = Path(__file__).parent / "fixtures" / "celestrak_iss.csv"
 MISSING = FIXTURE.with_name("missing-iss.csv")

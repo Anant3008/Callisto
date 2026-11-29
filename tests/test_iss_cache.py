@@ -7,8 +7,8 @@ from pathlib import Path
 from threading import Event
 from unittest.mock import patch
 
-from callisto import iss_cache
-from callisto.celestrak import OrbitalDataError, OrbitalDataUnavailableError
+from callisto.providers import iss_cache
+from callisto.providers.celestrak import OrbitalDataError, OrbitalDataUnavailableError
 
 FIXTURE = Path(__file__).parent / "fixtures" / "celestrak_iss.csv"
 CLOCK = datetime(2014, 1, 23, 1, tzinfo=timezone.utc)

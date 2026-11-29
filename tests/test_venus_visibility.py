@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from skyfield.api import load_file
 
-from callisto.orbit import Observer, VisibilityWindow, venus_visibility_windows
+from callisto.astronomy.orbit import Observer, VisibilityWindow, venus_visibility_windows
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "venus_greenwich.json"
 BOUNDARY_TOLERANCE = 0.6

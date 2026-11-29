@@ -9,8 +9,8 @@ from urllib.parse import urlencode
 
 import httpx2
 
-from callisto.orbit import Observer
-from callisto.weather import CLOUD_FIELDS, CloudHour, ForecastDataError, parse_cloud_forecast
+from callisto.astronomy.orbit import Observer
+from callisto.conditions.weather import CLOUD_FIELDS, CloudHour, ForecastDataError, parse_cloud_forecast
 
 _FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 _TIMEOUT_SECONDS = 10

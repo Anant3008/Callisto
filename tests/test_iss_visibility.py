@@ -6,7 +6,7 @@ from pathlib import Path
 
 from skyfield.api import load_file
 
-from callisto.orbit import Observer, satellite_position, satellite_visibility_windows
+from callisto.astronomy.orbit import Observer, satellite_position, satellite_visibility_windows
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "iss_bluffton.json"
 # Historical pass over the South Pacific, using the same ISS elements as Bluffton.

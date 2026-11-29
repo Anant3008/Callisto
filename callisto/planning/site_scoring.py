@@ -6,14 +6,14 @@ from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, Field
 
-from callisto.nearby import (
+from callisto.astronomy.orbit import Observer
+from callisto.conditions.weather import ForecastDataError
+from callisto.planning.nearby import (
     _MIN_GAIN, _eligible_iss_windows, _load_iss_pass, _matching_iss_window,
 )
-from callisto.open_meteo import ForecastUnavailableError, fetch_cloud_forecasts
-from callisto.orbit import Observer
-from callisto.skyglow import artificial_skyglow
-from callisto.tonight import ViewingEvent, evaluate_window, open_ephemeris, utc_now
-from callisto.weather import ForecastDataError
+from callisto.planning.tonight import ViewingEvent, evaluate_window, open_ephemeris, utc_now
+from callisto.providers.open_meteo import ForecastUnavailableError, fetch_cloud_forecasts
+from callisto.providers.skyglow import artificial_skyglow
 
 VerificationCheck = Literal["event_time_access", "local_sightline", "observation_point", "parking", "route"]
 

@@ -19,6 +19,19 @@ curl --fail http://127.0.0.1:8000/healthz
 
 The endpoint returns `{"status":"ok"}`. Interactive API docs are at [localhost:8000/docs](http://127.0.0.1:8000/docs).
 
+## Project layout
+
+| Directory | Responsibility |
+| --- | --- |
+| `callisto/astronomy/` | Observer geometry, orbital windows, photometry, and sky brightness |
+| `callisto/conditions/` | Weather intervals and observability scoring |
+| `callisto/planning/` | Local forecasts, nearby comparisons, site discovery, and batch scoring |
+| `callisto/providers/` | Weather, orbital snapshots, and skyglow raster adapters |
+| `callisto/static/` | Browser interface served by `callisto.main` |
+| `pilots/`, `tests/` | Pilot configurations and regression checks |
+
+Run `uv run --locked python -m callisto.iss_cache` to refresh the ISS snapshot. Run `uv run --locked python -m callisto.discovery --help` for the site-discovery preview.
+
 ## Local observing forecast
 
 Open [localhost:8000](http://localhost:8000) to find viewing windows for Mercury, Venus, Mars, Jupiter, Saturn and the ISS, inspect the score factors, and download a PNG with up to three recommendations. Direct `POST /v1/tonight` clients can set `include_additional_planets: true` to request the expanded catalog. Requests without that field retain Venus and ISS coverage.

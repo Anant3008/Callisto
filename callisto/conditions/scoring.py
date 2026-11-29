@@ -3,7 +3,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, computed_field
 
-from callisto.weather import combined_weather_factor, transparency_factor
+from callisto.conditions.weather import combined_weather_factor, transparency_factor
 
 _MAX_LUNAR_PENALTY = 0.25
 _NATURAL_SKYGLOW_MCD_M2 = 0.174

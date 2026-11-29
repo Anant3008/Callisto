@@ -9,9 +9,9 @@ from urllib.error import HTTPError, URLError
 
 from skyfield.api import load_file
 
-from callisto import celestrak
-from callisto.orbit import Observer, satellite_windows
-from callisto.weather import CloudHour, cloud_factor
+from callisto.astronomy.orbit import Observer, satellite_windows
+from callisto.conditions.weather import CloudHour, cloud_factor
+from callisto.providers import celestrak
 
 FIXTURE = Path(__file__).parent / "fixtures" / "celestrak_iss.csv"
 ISS_ID = 25544

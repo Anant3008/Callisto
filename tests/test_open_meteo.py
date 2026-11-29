@@ -9,9 +9,9 @@ from urllib.parse import parse_qs, urlsplit
 
 from httpx2 import AsyncClient, ConnectError, MockTransport, RemoteProtocolError, Response
 
-from callisto import open_meteo
-from callisto.orbit import Observer
-from callisto.weather import ForecastDataError, cloud_factor
+from callisto.astronomy.orbit import Observer
+from callisto.conditions.weather import ForecastDataError, cloud_factor
+from callisto.providers import open_meteo
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "open_meteo_cloud_cover.json"
 OBSERVER = Observer(51.4779, 0.0)

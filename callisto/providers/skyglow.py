@@ -2,7 +2,7 @@ from math import isfinite
 from os import environ
 from pathlib import Path
 
-from callisto.orbit import Observer
+from callisto.astronomy.orbit import Observer
 
 try:
     import rasterio
