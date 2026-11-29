@@ -1,17 +1,34 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from math import asin, cos, degrees, isfinite, radians, sin, sqrt
+from typing import Literal
 
+from numpy import arcsin
 from skyfield.api import EarthSatellite, load, wgs84
-from skyfield.constants import DAY_S
+from skyfield.constants import DAY_S, ERAD
+from skyfield.functions import angle_between, length_of
 from skyfield.jpllib import SpiceKernel
-from skyfield.positionlib import ICRF
+from skyfield.magnitudelib import planetary_magnitude
+from skyfield.positionlib import Astrometric, ICRF
 from skyfield.searchlib import find_discrete, find_maxima, find_minima
+
+from callisto.photometry import venus_visual_magnitude
 
 _TIMESCALE = load.timescale(builtin=True)
 _EDGE_INSET = timedelta(seconds=0.5)
 _ENVIRONMENT_STEP_DAYS = 5 / DAY_S
 _PLANET_EXTREMA_STEP_DAYS = 15 * 60 / DAY_S
+_NOMINAL_SUN_RADIUS_KM = 695_700.0  # IAU 2015 Resolution B3
+_MEAN_MOON_RADIUS_KM = 1_737.4
+
+Planet = Literal["Mercury", "Venus", "Mars", "Jupiter", "Saturn"]
+_PLANET_KERNEL_KEYS: dict[Planet, str] = {
+    "Mercury": "mercury",
+    "Venus": "venus",
+    "Mars": "mars",
+    "Jupiter": "jupiter barycenter",
+    "Saturn": "saturn barycenter",
+}
 
 
 @dataclass(frozen=True)
@@ -102,15 +119,71 @@ def satellite_direction(
     return _direction(_checked_position((satellite - location).at(_TIMESCALE.from_datetime(instant))))
 
 
+def satellite_observation(
+    satellite: EarthSatellite, observer: Observer, instant: datetime, ephemeris: SpiceKernel,
+) -> tuple[SatellitePosition, float, float | None]:
+    """Return direction, slant range, and phase angle for fully sunlit geometry."""
+    if instant.utcoffset() is None:
+        raise ValueError("The observation time must be timezone-aware")
+    at = _TIMESCALE.from_datetime(instant)
+    location = wgs84.latlon(observer.latitude_deg, observer.longitude_deg, observer.elevation_m)
+    geocentric = _checked_position(satellite.at(at))
+    topocentric = geocentric - location.at(at)
+    direction = _direction(topocentric)
+    distance_km = float(topocentric.distance().km)
+    to_earth = -geocentric.xyz.km
+    to_sun = (ephemeris["sun"] - ephemeris["earth"]).at(at).xyz.km + to_earth
+    earth_distance_km = float(length_of(to_earth))
+    sun_distance_km = float(length_of(to_sun))
+    earth_radius_km = ERAD / 1000
+    if not (earth_distance_km > earth_radius_km and sun_distance_km > _NOMINAL_SUN_RADIUS_KM):
+        return direction, distance_km, None
+    # Withhold photometry when the solar disk intersects a spherical Earth.
+    earth_angular_radius = asin(earth_radius_km / earth_distance_km)
+    sun_angular_radius = asin(_NOMINAL_SUN_RADIUS_KM / sun_distance_km)
+    if angle_between(to_earth, to_sun) <= earth_angular_radius + sun_angular_radius:
+        return direction, distance_km, None
+    phase_deg = degrees(float(angle_between(to_sun, -topocentric.xyz.km)))
+    return direction, distance_km, phase_deg
+
+
 def venus_position(
     observer: Observer, instant: datetime, ephemeris: SpiceKernel
 ) -> SatellitePosition:
+    return _direction(_planet_astrometric("Venus", observer, instant, ephemeris).apparent())
+
+
+def _planet_astrometric(
+    target: Planet, observer: Observer, instant: datetime, ephemeris: SpiceKernel,
+) -> Astrometric:
     if instant.utcoffset() is None:
         raise ValueError("The observation time must be timezone-aware")
     location = wgs84.latlon(observer.latitude_deg, observer.longitude_deg, observer.elevation_m)
     origin = ephemeris["earth"] + location
-    apparent = origin.at(_TIMESCALE.from_datetime(instant)).observe(ephemeris["venus"]).apparent()
-    return _direction(apparent)
+    return origin.at(_TIMESCALE.from_datetime(instant)).observe(ephemeris[_PLANET_KERNEL_KEYS[target]])
+
+
+def venus_observation(
+    observer: Observer, instant: datetime, ephemeris: SpiceKernel
+) -> tuple[SatellitePosition, float | None]:
+    astrometric = _planet_astrometric("Venus", observer, instant, ephemeris)
+    sun = ephemeris["sun"]
+    emitted_at = astrometric.t - astrometric.light_time
+    solar_distance = (ephemeris["venus"] - sun).at(emitted_at).distance().au
+    magnitude = venus_visual_magnitude(
+        float(solar_distance), float(astrometric.distance().au), float(astrometric.phase_angle(sun).degrees)
+    )
+    return _direction(astrometric.apparent()), magnitude
+
+
+def planet_observation(
+    target: Planet, observer: Observer, instant: datetime, ephemeris: SpiceKernel,
+) -> tuple[SatellitePosition, float | None]:
+    if target == "Venus":
+        return venus_observation(observer, instant, ephemeris)
+    astrometric = _planet_astrometric(target, observer, instant, ephemeris)
+    magnitude = float(planetary_magnitude(astrometric))
+    return _direction(astrometric.apparent()), magnitude if isfinite(magnitude) else None
 
 
 def moon_conditions(
@@ -122,6 +195,13 @@ def moon_conditions(
     origin = ephemeris["earth"] + location
     moon = origin.at(at).observe(ephemeris["moon"])
     return _direction(moon.apparent()), float(moon.fraction_illuminated(ephemeris["sun"]))
+
+
+def solar_direction(observer: Observer, instant: datetime, ephemeris: SpiceKernel) -> SatellitePosition:
+    at = _TIMESCALE.from_datetime(instant)
+    location = wgs84.latlon(observer.latitude_deg, observer.longitude_deg, observer.elevation_m)
+    origin = ephemeris["earth"] + location
+    return _direction(origin.at(at).observe(ephemeris["sun"]).apparent())
 
 
 def satellite_visibility_windows(
@@ -246,60 +326,95 @@ def venus_visibility_windows(
     max_solar_elevation_deg: float = -6.0,
 ) -> list[VisibilityWindow]:
     """Find Venus viewing windows and their highest eligible look direction."""
+    return planetary_visibility_windows(
+        observer, start, end, ephemeris, targets=("Venus",),
+        min_elevation_deg=min_elevation_deg, max_solar_elevation_deg=max_solar_elevation_deg,
+    )["Venus"]
+
+
+def planetary_visibility_windows(
+    observer: Observer,
+    start: datetime,
+    end: datetime,
+    ephemeris: SpiceKernel,
+    *,
+    targets: tuple[Planet, ...] = tuple(_PLANET_KERNEL_KEYS),
+    min_elevation_deg: float = 10.0,
+    max_solar_elevation_deg: float = -6.0,
+) -> dict[Planet, list[VisibilityWindow]]:
+    """Find planetary windows outside daylight, low altitude and lunar occultation."""
     start, end = _visibility_bounds(start, end, min_elevation_deg, max_solar_elevation_deg)
     location = wgs84.latlon(observer.latitude_deg, observer.longitude_deg, observer.elevation_m)
     origin = ephemeris["earth"] + location
-    venus, sun = ephemeris["venus"], ephemeris["sun"]
-
-    def venus_direction(at):
-        return origin.at(at).observe(venus).apparent()
-
-    def venus_altitude(at):
-        return venus_direction(at).altaz()[0].degrees
+    sun, moon = ephemeris["sun"], ephemeris["moon"]
 
     def solar_altitude(at):
         return origin.at(at).observe(sun).apparent().altaz()[0].degrees
-
-    def high_enough(at):
-        return venus_altitude(at) >= min_elevation_deg
 
     def dark_enough(at):
         return solar_altitude(at) <= max_solar_elevation_deg
 
     first, last = (_TIMESCALE.from_datetime(bound) for bound in (start, end))
-    edges = {start, end}
-    peak_times = []
-    if first.tt < last.tt:
-        for altitude, condition in ((venus_altitude, high_enough), (solar_altitude, dark_enough)):
-            altitude.step_days = _PLANET_EXTREMA_STEP_DAYS
-            peaks, _ = find_maxima(first, last, altitude)
-            troughs, _ = find_minima(first, last, altitude)
-            edges.update(
-                crossing for crossing in _threshold_crossings(first, last, condition, [*peaks, *troughs])
-                if start < crossing < end
-            )
-            if altitude is venus_altitude:
-                peak_times.extend(peaks.utc_datetime())
+    def crossings(altitude, condition):
+        if first.tt >= last.tt:
+            return set(), []
+        altitude.step_days = _PLANET_EXTREMA_STEP_DAYS
+        peaks, _ = find_maxima(first, last, altitude)
+        troughs, _ = find_minima(first, last, altitude)
+        edges = {
+            edge for edge in _threshold_crossings(first, last, condition, [*peaks, *troughs])
+            if start < edge < end
+        }
+        return edges, peaks.utc_datetime()
 
-    windows = []
-    boundaries = sorted(edges)
-    for left, right in zip(boundaries, boundaries[1:]):
-        midpoint = left + (right - left) / 2
-        if not left < midpoint < right:
-            continue
-        at_midpoint = _TIMESCALE.from_datetime(midpoint)
-        if not (high_enough(at_midpoint) and dark_enough(at_midpoint)):
-            continue
+    solar_edges, _ = crossings(solar_altitude, dark_enough)
 
-        inset = min(_EDGE_INSET, (right - left) / 2)
-        candidates = {midpoint, left + inset, right - inset}
-        candidates.update(peak for peak in peak_times if left < peak < right)
-        directions = []
-        for instant in sorted(candidates):
-            at = _TIMESCALE.from_datetime(instant)
-            position = _direction(venus_direction(at))
-            if position.elevation_deg >= min_elevation_deg and dark_enough(at):
-                directions.append((instant, position))
-        look_time, position = max(directions, key=lambda item: item[1].elevation_deg)
-        windows.append(VisibilityWindow(left, right, look_time, position))
-    return windows
+    def find_windows(target: Planet) -> list[VisibilityWindow]:
+        body = ephemeris[_PLANET_KERNEL_KEYS[target]]
+
+        def direction(at):
+            return origin.at(at).observe(body).apparent()
+
+        def altitude(at):
+            return direction(at).altaz()[0].degrees
+
+        def high_enough(at):
+            return altitude(at) >= min_elevation_deg
+
+        def lunar_clearance(at):
+            observer_at = origin.at(at)
+            target_position = observer_at.observe(body).apparent()
+            moon_position = observer_at.observe(moon).apparent()
+            lunar_radius = arcsin(_MEAN_MOON_RADIUS_KM / moon_position.distance().km)
+            return target_position.separation_from(moon_position).radians - lunar_radius
+
+        def unobscured(at):
+            return lunar_clearance(at) > 0
+
+        planet_edges, peak_times = crossings(altitude, high_enough)
+        occultation_edges, _ = crossings(lunar_clearance, unobscured)
+        boundaries = sorted({start, end} | solar_edges | planet_edges | occultation_edges)
+        windows = []
+        for left, right in zip(boundaries, boundaries[1:]):
+            midpoint = left + (right - left) / 2
+            if not left < midpoint < right:
+                continue
+            at_midpoint = _TIMESCALE.from_datetime(midpoint)
+            if not (high_enough(at_midpoint) and dark_enough(at_midpoint) and unobscured(at_midpoint)):
+                continue
+
+            inset = min(_EDGE_INSET, (right - left) / 2)
+            candidates = {midpoint, left + inset, right - inset}
+            candidates.update(peak for peak in peak_times if left < peak < right)
+            directions = []
+            for instant in sorted(candidates):
+                at = _TIMESCALE.from_datetime(instant)
+                position = _direction(direction(at))
+                if position.elevation_deg >= min_elevation_deg and dark_enough(at) and unobscured(at):
+                    directions.append((instant, position))
+            if directions:
+                look_time, position = max(directions, key=lambda item: item[1].elevation_deg)
+                windows.append(VisibilityWindow(left, right, look_time, position))
+        return windows
+
+    return {target: find_windows(target) for target in targets}

@@ -7,6 +7,8 @@ requires-python = ">=3.12"
 dependencies = [
     "fastapi",
     "filelock>=4.3.2",
+    "httpx2",
+    "numpy",
     "skyfield>=1.55",
     "skyfield-data>=7.0.0",
     "uvicorn",
@@ -15,9 +17,4 @@ dependencies = [
 [project.optional-dependencies]
 skyglow = [
     "rasterio>=1.4.4",
-]
-
-[dependency-groups]
-dev = [
-    "httpx2",
 ]

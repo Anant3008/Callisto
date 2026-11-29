@@ -13,11 +13,23 @@ from callisto.celestrak import (
 )
 
 _REFRESH_INTERVAL = timedelta(hours=2)
+_MAX_FUTURE_EPOCH = timedelta(days=1)
+_MAX_ISS_EPOCH_DISTANCE = timedelta(days=3)
 
 
 def iss_cache_path() -> Path:
     configured = environ.get("CALLISTO_ISS_CACHE")
     return Path(configured).expanduser() if configured else Path.home() / ".cache/callisto/iss.csv"
+
+
+def iss_valid_interval(
+    epoch: datetime, now: datetime, start: datetime, end: datetime,
+) -> tuple[datetime, datetime] | None:
+    if epoch > now + _MAX_FUTURE_EPOCH:
+        return None
+    left = max(start, epoch - _MAX_ISS_EPOCH_DISTANCE)
+    right = min(end, epoch + _MAX_ISS_EPOCH_DISTANCE)
+    return (left, right) if left < right else None
 
 
 def refresh_iss_cache(path: Path) -> bool:
@@ -58,13 +70,17 @@ def _refresh_locked(path: Path) -> bool:
         if error.retry_at is not None:
             attempt.write_text(error.retry_at.isoformat(), encoding="ascii")
         raise
-    incoming = parse_iss_csv(body)
+    incoming_epoch = parse_iss_csv(body).epoch.utc_datetime()
+    latest_epoch = now + _MAX_FUTURE_EPOCH
+    if incoming_epoch > latest_epoch:
+        raise OrbitalDataError("ISS element epoch is too far in the future")
     try:
         current = parse_iss_csv(path.read_bytes())
     except (FileNotFoundError, OrbitalDataError):
         pass
     else:
-        if incoming.epoch.utc_datetime() <= current.epoch.utc_datetime():
+        current_epoch = current.epoch.utc_datetime()
+        if incoming_epoch <= current_epoch <= latest_epoch:
             return False
 
     with NamedTemporaryFile(dir=path.parent, delete=False) as handle:

@@ -149,15 +149,22 @@ def cloud_recommendation(
     minimum_duration: timedelta,
 ) -> tuple[datetime, float | None, datetime, datetime]:
     """Return the look time, its point factor, and bounds of the scored interval."""
-    look_time, factor, left, right = _choose_cloud_segment(
+    look_time, factor, left, right = choose_cloud_segment(
         start, end, geometric_peak, hours, minimum_duration
     )
+    interval_start, interval_end = scored_interval(left, right, look_time, minimum_duration)
+    return look_time, factor, interval_start, interval_end
+
+
+def scored_interval(
+    left: datetime, right: datetime, look_time: datetime, minimum_duration: timedelta,
+) -> tuple[datetime, datetime]:
     duration = min(minimum_duration, right - left)
     interval_start = min(max(left, look_time - duration / 2), right - duration)
-    return look_time, factor, interval_start, interval_start + duration
+    return interval_start, interval_start + duration
 
 
-def _choose_cloud_segment(
+def choose_cloud_segment(
     start: datetime,
     end: datetime,
     geometric_peak: datetime,
@@ -205,8 +212,9 @@ def _choose_cloud_segment(
             combined_weather_factor(item[2], item[3]),
             item[3] is not None,
             item[0] <= peak < item[1],
+            -abs(peak - max(item[0], min(peak, item[1] - margin))),
             item[1] - item[0],
         ),
     )
-    look_time = min(peak, right - margin) if left <= peak < right else left + (right - left) / 2
+    look_time = max(left, min(peak, right - margin))
     return look_time, factor, left, right

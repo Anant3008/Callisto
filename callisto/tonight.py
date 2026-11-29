@@ -1,6 +1,7 @@
 from contextlib import closing
 from datetime import date, datetime, time, timedelta, timezone
 from importlib.resources import files
+from os import environ
 from typing import Literal
 from zoneinfo import ZoneInfo, available_timezones
 
@@ -9,26 +10,36 @@ from skyfield.api import EarthSatellite, load_file
 from skyfield.jpllib import SpiceKernel
 
 from callisto.celestrak import OrbitalDataError, parse_iss_csv
-from callisto.iss_cache import iss_cache_path
+from callisto.detection import DetectionEstimate, estimate_dark_sky_detection
+from callisto.iss_cache import iss_cache_path, iss_valid_interval
 from callisto.open_meteo import ForecastUnavailableError, fetch_cloud_forecast
 from callisto.orbit import (
     Observer,
+    Planet,
     VisibilityWindow,
     moon_conditions,
-    satellite_direction,
+    planet_observation,
+    planetary_visibility_windows,
+    satellite_observation,
     satellite_windows,
-    venus_position,
+    solar_direction,
     venus_visibility_windows,
 )
+from callisto.photometry import ISSBrightness, Photometry, estimate_iss_brightness, estimate_photometry
 from callisto.scoring import Observability, lunar_glare, score_window
 from callisto.skyglow import artificial_skyglow
-from callisto.weather import CloudHour, ForecastDataError, cloud_factor, cloud_recommendation, surface_visibility
+from callisto.twilight import TwilightReference, estimate_twilight_reference
+from callisto.venus_timing import VenusTimingComparison, compare_venus_twilight_times
+from callisto.weather import (
+    CloudHour, ForecastDataError, choose_cloud_segment, cloud_factor, scored_interval, surface_visibility,
+)
 
 _NOON = time(12)
 _OVERNIGHT_CUTOFF = time(6)
 _TIMEZONES = available_timezones() - {"Factory", "localtime"}
-_MAX_ISS_EPOCH_DISTANCE = timedelta(days=3)
-_MIN_VIEWING_DURATION = {"ISS": timedelta(seconds=10), "Venus": timedelta(minutes=2)}
+_PLANET_VIEWING_DURATION = timedelta(minutes=2)
+_MIN_VIEWING_DURATION = {"ISS": timedelta(seconds=10), "Venus": _PLANET_VIEWING_DURATION}
+Target = Literal["ISS"] | Planet
 
 
 class TonightRequest(BaseModel):
@@ -36,6 +47,7 @@ class TonightRequest(BaseModel):
     longitude: float = Field(ge=-180, le=180)
     timezone: str = Field(max_length=100)
     night: Literal["auto", "tonight", "previous"] = "auto"
+    include_additional_planets: bool = False
 
     @field_validator("timezone")
     @classmethod
@@ -46,7 +58,7 @@ class TonightRequest(BaseModel):
 
 
 class ViewingEvent(BaseModel):
-    target: Literal["ISS", "Venus"]
+    target: Target
     window_start: datetime
     window_end: datetime
     look_time: datetime
@@ -56,6 +68,11 @@ class ViewingEvent(BaseModel):
     cloud_factor: float | None
     look_cloud_factor: float | None
     observability: Observability
+    photometry: Photometry | None = None
+    iss_brightness: ISSBrightness | None = None
+    detection: DetectionEstimate | None = None
+    twilight_reference: TwilightReference | None = None
+    venus_timing: VenusTimingComparison | None = None
     nearby_available: bool = False
     scored_from: datetime | None = Field(default=None, exclude=True)
 
@@ -99,28 +116,37 @@ def forecast_tonight(selection: TonightRequest) -> TonightResponse:
     iss_status = "unavailable"
     iss_epoch = None
     satellite = None
-    windows: list[tuple[Literal["ISS", "Venus"], VisibilityWindow]] = []
+    windows: list[tuple[Target, VisibilityWindow]] = []
     with closing(open_ephemeris()) as ephemeris:
-        windows.extend(("Venus", window) for window in venus_visibility_windows(
-            observer, start, end, ephemeris
-        ))
+        if selection.include_additional_planets:
+            planets = planetary_visibility_windows(observer, start, end, ephemeris)
+            windows.extend((planet, window) for planet, options in planets.items() for window in options)
+        else:
+            windows.extend(("Venus", window) for window in venus_visibility_windows(
+                observer, start, end, ephemeris,
+            ))
         try:
             satellite = parse_iss_csv(iss_cache_path().read_bytes())
         except (OrbitalDataError, OSError):
             pass
         else:
             iss_epoch = satellite.epoch.utc_datetime()
-            if max(abs(start - iss_epoch), abs(end - iss_epoch)) > _MAX_ISS_EPOCH_DISTANCE:
+            valid_interval = iss_valid_interval(iss_epoch, now, start, end)
+            if valid_interval is None:
                 iss_status = "stale"
             else:
                 try:
-                    passes = satellite_windows(satellite, observer, start, end, ephemeris)
+                    passes = satellite_windows(satellite, observer, *valid_interval, ephemeris)
                 except ValueError:
                     pass
                 else:
                     iss_status = "ready"
                     windows.extend(("ISS", window) for window in passes)
 
+        windows = [
+            (target, window) for target, window in windows
+            if window.end - window.start >= _MIN_VIEWING_DURATION.get(target, _PLANET_VIEWING_DURATION)
+        ]
         forecast = None
         if windows:
             try:
@@ -145,7 +171,7 @@ def forecast_tonight(selection: TonightRequest) -> TonightResponse:
 
 
 def evaluate_window(
-    target: Literal["ISS", "Venus"], window: VisibilityWindow, observer: Observer,
+    target: Target, window: VisibilityWindow, observer: Observer,
     ephemeris: SpiceKernel, satellite: EarthSatellite | None, forecast: list[CloudHour] | None,
     skyglow: float | None,
 ) -> ViewingEvent:
@@ -154,24 +180,61 @@ def evaluate_window(
     cloud_status = "unavailable" if forecast is None else "incomplete"
     if factor is not None:
         cloud_status = "available"
-    look_time, look_factor, interval_start, interval_end = cloud_recommendation(
-        window.start, window.end, window.look_time, hours, _MIN_VIEWING_DURATION[target]
+    minimum_duration = _MIN_VIEWING_DURATION.get(target, _PLANET_VIEWING_DURATION)
+    look_time, look_factor, segment_start, segment_end = choose_cloud_segment(
+        window.start, window.end, window.look_time, hours, minimum_duration,
     )
+    interval_start, interval_end = scored_interval(segment_start, segment_end, look_time, minimum_duration)
+    interval_cloud = cloud_factor(interval_start, interval_end, hours)
+    interval_visibility = surface_visibility(interval_start, interval_end, hours)
+    timing = None
+    if target == "Venus" and interval_cloud is not None and interval_visibility is not None:
+        timing = _compare_venus_weather_segment(
+            observer, ephemeris, look_time, segment_start, segment_end, hours,
+            (interval_cloud, interval_visibility),
+        )
+        if timing is not None and environ.get("CALLISTO_EXPERIMENTAL_VENUS_TIMING") == "1":
+            look_time = timing.candidate_time
+            timing.applied = True
+            interval_start, interval_end = scored_interval(segment_start, segment_end, look_time, minimum_duration)
+            look_factor = cloud_factor(look_time, look_time + timedelta(microseconds=1), hours)
     position = window.position
-    if look_time != window.look_time:
-        if target == "Venus":
-            position = venus_position(observer, look_time, ephemeris)
-        else:
-            assert satellite is not None
-            position = satellite_direction(satellite, observer, look_time)
+    target_magnitude = None
+    iss_brightness = None
+    if target != "ISS":
+        direction, target_magnitude = planet_observation(target, observer, look_time, ephemeris)
+        if look_time != window.look_time:
+            position = direction
+    else:
+        assert satellite is not None
+        direction, slant_range, phase = satellite_observation(satellite, observer, look_time, ephemeris)
+        if look_time != window.look_time:
+            position = direction
+        if phase is not None:
+            iss_brightness = estimate_iss_brightness(slant_range, phase)
+            if iss_brightness is not None:
+                target_magnitude = iss_brightness.nominal_v_mag_above_atmosphere
     moon, illuminated = moon_conditions(observer, look_time, ephemeris)
     separation = position.separation_deg(moon)
     penalty = lunar_glare(moon.elevation_deg, illuminated, separation)
     observability = score_window(
-        position.elevation_deg, cloud_factor(interval_start, interval_end, hours),
-        penalty, separation, visibility_m=surface_visibility(interval_start, interval_end, hours),
+        position.elevation_deg, interval_cloud,
+        penalty, separation, visibility_m=interval_visibility,
         skyglow_mcd_m2=skyglow,
     )
+    photometry = estimate_photometry(
+        position.elevation_deg, moon.elevation_deg, illuminated, separation,
+        target_v_mag=target_magnitude, artificial_zenith_mcd_m2=skyglow,
+    )
+    detection = None
+    sun = solar_direction(observer, look_time, ephemeris)
+    twilight_reference = estimate_twilight_reference(
+        sun.elevation_deg, sun.azimuth_deg, position.elevation_deg, position.azimuth_deg,
+    )
+    if target != "ISS":
+        detection = estimate_dark_sky_detection(
+            photometry, position.elevation_deg, sun.elevation_deg,
+        )
     return ViewingEvent(
         target=target,
         window_start=window.start,
@@ -183,7 +246,33 @@ def evaluate_window(
         cloud_factor=factor,
         look_cloud_factor=look_factor,
         observability=observability,
+        photometry=photometry,
+        iss_brightness=iss_brightness,
+        detection=detection,
+        twilight_reference=twilight_reference,
+        venus_timing=timing,
         scored_from=interval_start,
+    )
+
+
+def _compare_venus_weather_segment(
+    observer: Observer,
+    ephemeris: SpiceKernel,
+    baseline: datetime,
+    segment_start: datetime,
+    segment_end: datetime,
+    hours: list[CloudHour],
+    baseline_weather: tuple[float, float],
+) -> VenusTimingComparison | None:
+    duration = _MIN_VIEWING_DURATION["Venus"]
+
+    def has_equivalent_weather(instant: datetime) -> bool:
+        start, end = scored_interval(segment_start, segment_end, instant, duration)
+        return (cloud_factor(start, end, hours), surface_visibility(start, end, hours)) == baseline_weather
+
+    return compare_venus_twilight_times(
+        observer, ephemeris, baseline, segment_start + duration / 2, segment_end - duration / 2,
+        has_equivalent_weather,
     )
 
 

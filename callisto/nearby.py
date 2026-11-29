@@ -10,12 +10,12 @@ from skyfield.api import EarthSatellite
 from skyfield.jpllib import SpiceKernel
 
 from callisto.celestrak import OrbitalDataError, parse_iss_csv
-from callisto.iss_cache import iss_cache_path
+from callisto.iss_cache import iss_cache_path, iss_valid_interval
 from callisto.open_meteo import ForecastUnavailableError, fetch_cloud_forecast
-from callisto.orbit import Observer, satellite_windows
+from callisto.orbit import Observer, VisibilityWindow, satellite_windows
 from callisto.skyglow import artificial_skyglow
 from callisto.tonight import (
-    TonightRequest, TonightResponse, ViewingEvent, _MAX_ISS_EPOCH_DISTANCE, _MIN_VIEWING_DURATION,
+    TonightRequest, TonightResponse, ViewingEvent, _MIN_VIEWING_DURATION,
     evaluate_window, open_ephemeris, utc_now,
 )
 from callisto.weather import ForecastDataError
@@ -94,15 +94,24 @@ def _distance_km(first: Observer, second: Observer) -> float:
     return 2 * _EARTH_RADIUS_KM * asin(sqrt(min(1.0, haversine)))
 
 
+def _eligible_iss_windows(
+    satellite: EarthSatellite, observer: Observer, start: datetime, end: datetime,
+    ephemeris: SpiceKernel,
+) -> list[VisibilityWindow]:
+    minimum_duration = _MIN_VIEWING_DURATION["ISS"]
+    if end - start < minimum_duration:
+        return []
+    return [
+        window for window in satellite_windows(satellite, observer, start, end, ephemeris)
+        if window.end - window.start >= minimum_duration
+    ]
+
+
 def _iss_options(
     satellite: EarthSatellite, observer: Observer, start: datetime, end: datetime,
     ephemeris: SpiceKernel,
 ) -> list[ViewingEvent]:
-    minimum_duration = _MIN_VIEWING_DURATION["ISS"]
-    if end - start < minimum_duration:
-        return []
-    windows = satellite_windows(satellite, observer, start, end, ephemeris)
-    windows = [window for window in windows if window.end - window.start >= minimum_duration]
+    windows = _eligible_iss_windows(satellite, observer, start, end, ephemeris)
     if not windows:
         return []
     try:
@@ -144,34 +153,17 @@ def plan_nearby(selection: NearbyRequest) -> NearbyResponse:
 
     now = utc_now()
     anchor = selection.pass_start.astimezone(timezone.utc)
-    if anchor < now - _PASS_SEARCH_MARGIN or anchor > now + _MAX_PASS_LEAD:
+    batch = _load_iss_pass(anchor, now)
+    if batch is None:
         return NearbyResponse(status="pass_unavailable")
-    start, end = anchor - _PASS_SEARCH_MARGIN, anchor + _PASS_SEARCH_MARGIN
-    try:
-        satellite = parse_iss_csv(iss_cache_path().read_bytes())
-    except (OSError, OrbitalDataError):
-        return NearbyResponse(status="pass_unavailable")
-    epoch = satellite.epoch.utc_datetime()
-    if max(abs(start - epoch), abs(end - epoch)) > _MAX_ISS_EPOCH_DISTANCE:
-        return NearbyResponse(status="pass_unavailable")
+    satellite, start, end = batch
 
     home = Observer(selection.latitude, selection.longitude)
     setup = timedelta(seconds=selection.setup_seconds)
     home_ready = now + setup
     try:
         with closing(open_ephemeris()) as ephemeris:
-            # A refreshed orbit can shift the old window start in either direction.
-            occurrences = satellite_windows(satellite, home, start, end, ephemeris)
-            occurrence = min(
-                (window for window in occurrences
-                 if window.end > now
-                 and window.start - _PASS_MATCH_TOLERANCE <= anchor < window.end + _PASS_MATCH_TOLERANCE),
-                key=lambda window: (
-                    max(window.start - anchor, anchor - window.end, timedelta()),
-                    abs(window.start - anchor),
-                ),
-                default=None,
-            )
+            occurrence = _matching_iss_window(satellite, home, start, end, ephemeris, anchor, now)
             if occurrence is None:
                 return NearbyResponse(status="pass_unavailable")
             home_events = _iss_options(
@@ -182,6 +174,41 @@ def plan_nearby(selection: NearbyRequest) -> NearbyResponse:
             )
     except ValueError:
         return NearbyResponse(status="pass_unavailable")
+
+
+def _load_iss_pass(
+    anchor: datetime, now: datetime,
+) -> tuple[EarthSatellite, datetime, datetime] | None:
+    if anchor < now - _PASS_SEARCH_MARGIN or anchor > now + _MAX_PASS_LEAD:
+        return None
+    start, end = anchor - _PASS_SEARCH_MARGIN, anchor + _PASS_SEARCH_MARGIN
+    try:
+        satellite = parse_iss_csv(iss_cache_path().read_bytes())
+    except (OSError, OrbitalDataError):
+        return None
+    epoch = satellite.epoch.utc_datetime()
+    interval = iss_valid_interval(epoch, now, start, end)
+    if interval is None or not interval[0] <= anchor < interval[1]:
+        return None
+    return satellite, *interval
+
+
+def _matching_iss_window(
+    satellite: EarthSatellite, observer: Observer, start: datetime, end: datetime,
+    ephemeris: SpiceKernel, anchor: datetime, now: datetime,
+) -> VisibilityWindow | None:
+    # A refreshed orbit can shift the old window start in either direction.
+    occurrences = satellite_windows(satellite, observer, start, end, ephemeris)
+    return min(
+        (window for window in occurrences
+         if window.end > now
+         and window.start - _PASS_MATCH_TOLERANCE <= anchor < window.end + _PASS_MATCH_TOLERANCE),
+        key=lambda window: (
+            max(window.start - anchor, anchor - window.end, timedelta()),
+            abs(window.start - anchor),
+        ),
+        default=None,
+    )
 
 
 def _compare_sites(

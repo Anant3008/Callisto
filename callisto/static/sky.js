@@ -85,7 +85,7 @@ form.addEventListener("submit", async (event) => {
     const response = await fetch("/v1/tonight", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...location, night: form.elements.night.value }),
+      body: JSON.stringify({ ...location, night: form.elements.night.value, include_additional_planets: true }),
     });
     if (request !== forecastRequest) return;
     if (response.status === 422) {
@@ -126,7 +126,7 @@ function render(result, label, location) {
   }).format(new Date(result.observing_date));
   status.textContent = result.events.length
     ? `${label} · Night of ${night}`
-    : `No Venus or space station sightings are predicted in ${label} for the night of ${night}.`;
+    : `No planet or space station viewing windows are predicted in ${label} for the night of ${night}.`;
 
   const shareRows = [];
   const ranked = result.events.map((event) => ({ event, advice: viewingAdvice(event) }))
@@ -149,6 +149,63 @@ function render(result, label, location) {
       ? "Complete cloud-layer data is unavailable for this window."
       : `Average for this window: ${event.cloud_factor.toFixed(2)}.`;
     item.querySelector(".conditions").textContent = `${lookConditions} ${windowConditions} Source: Open-Meteo.`;
+    if (event.photometry) {
+      const optics = event.photometry;
+      const details = [`Reference clear sky: ${optics.optical_airmass.toFixed(2)} air masses, `
+        + `${Math.round(optics.clear_sky_transmission_fraction * 100)}% of target light transmitted.`];
+      if (event.iss_brightness && optics.target_v_mag_clear_sky !== null) {
+        const brightness = event.iss_brightness;
+        details.push(`Experimental ISS brightness: about magnitude ${optics.target_v_mag_clear_sky.toFixed(1)} in a reference clear sky.`
+          + ` Range ${Math.round(brightness.slant_range_km)} km, solar phase ${Math.round(brightness.solar_phase_deg)}°.`);
+      } else if (event.target !== "ISS" && optics.target_v_mag_clear_sky !== null) {
+        details.push(`Estimated ${event.target} brightness: magnitude ${optics.target_v_mag_clear_sky.toFixed(2)}.`);
+      }
+      if (optics.moonlight_v_mcd_m2 !== null && optics.moonlight_v_mcd_m2 > 0) {
+        details.push(`Estimated scattered moonlight in this direction: ${optics.moonlight_v_mcd_m2.toFixed(2)} mcd/m².`);
+      }
+      if (optics.artificial_zenith_mcd_m2 !== null) {
+        details.push(`Atlas artificial skyglow overhead: ${optics.artificial_zenith_mcd_m2.toFixed(2)} mcd/m².`);
+      }
+      const photometry = item.querySelector(".photometry");
+      photometry.textContent = details.join(" ");
+      photometry.hidden = false;
+    }
+    if (event.twilight_reference) {
+      const twilight = item.querySelector(".twilight-reference");
+      const luminance = event.twilight_reference.reference_sky_mcd_m2;
+      twilight.textContent = `Clear-sky twilight reference in this direction: ${luminance.toPrecision(2)} mcd/m². `
+        + "Based on measurements from rural Maryland.";
+      twilight.hidden = false;
+    }
+    if (event.venus_timing) {
+      const timing = event.venus_timing;
+      const improvement = timing.candidate_margin_v_mag - timing.baseline_margin_v_mag;
+      const result = item.querySelector(".venus-timing");
+      const candidate = when(timing.candidate_time);
+      const baseline = when(timing.baseline_time);
+      result.textContent = timing.applied
+        ? `Experimental look time: ${candidate}. The reference twilight model favors it over ${baseline} by ${improvement.toFixed(1)} mag.`
+        : `Experimental comparison: the reference twilight model favors ${candidate} over ${baseline} by ${improvement.toFixed(1)} mag.`;
+      result.hidden = false;
+    }
+    if (event.detection) {
+      const estimate = event.detection;
+      const message = item.querySelector(".detection");
+      const unavailable = {
+        twilight: "The dark sky detection margin is unavailable during twilight.",
+        moonlight_unmodeled: "The target is too close to the Moon for this model.",
+        outside_scotopic_range: "Sky brightness is outside the model’s range.",
+        target_magnitude_unavailable: "Target brightness is unavailable.",
+      };
+      if (estimate.status === "reference") {
+        const margin = estimate.margin_v_mag;
+        message.textContent = `Dark sky reference margin: ${margin >= 0 ? "+" : ""}${margin.toFixed(2)} mag. `
+          + "Assumes a dark-adapted observer and an unobstructed, cloudless view away from local light pollution.";
+      } else {
+        message.textContent = unavailable[estimate.status];
+      }
+      message.hidden = !message.textContent;
+    }
     const {
       score, elevation_factor: elevationFactor, moonlight_penalty: moonlightPenalty,
       moon_separation_deg: moonSeparation, data_status: dataStatus,
@@ -157,7 +214,7 @@ function render(result, label, location) {
     } = event.observability;
     item.querySelector(".score").textContent = score === null
       ? "Viewing score unavailable · Incomplete cloud data for the recommended interval"
-      : `Preliminary viewing score · ${score}/100${dataStatus === "partial" ? " · Partial data" : ""}`;
+      : `Heuristic viewing score · ${score}/100${dataStatus === "partial" ? " · Partial data" : ""}`;
     const percent = (factor) => `${Math.round(factor * 100)}%`;
     const scoreFactors = item.querySelector(".score-factors");
     scoreFactors.hidden = score === null;
@@ -168,7 +225,7 @@ function render(result, label, location) {
         + (transparency == null ? "Surface visibility unavailable. " : `Surface visibility factor ${percent(transparency)} (Open-Meteo proxy). `)
         + (skyglow == null ? "Atlas skyglow unavailable." : `Skyglow factor ${percent(skyglow)} (World Atlas, Falchi et al.).`);
     }
-    if (score !== 0 && shareRows.length < 3) {
+    if (advice.shareable && shareRows.length < 3) {
       shareRows.push({
         target: event.target,
         look: `Look at ${when(event.look_time)}`,
@@ -287,10 +344,10 @@ function viewingAdvice(event) {
       : reason === "haze" ? "Fog or haze may make it hard to see." : "The forecast points to poor viewing.",
   };
   if (clouds >= 0.75 && visibility >= 0.75 && score >= 25 && data === "complete") return {
-    rank: 0, title: "Worth a look", note: "The forecast looks favorable around this time.",
+    rank: 0, shareable: true, title: "Worth a look", note: "The forecast looks favorable around this time.",
   };
   return {
-    rank: 1, title: "Worth a try if the sky is clear",
+    rank: 1, shareable: true, title: "Worth a try if the sky is clear",
     note: data === "partial" ? "Check for clouds or haze before heading outside."
       : "You may need a clear patch of sky and an unobstructed view.",
   };
