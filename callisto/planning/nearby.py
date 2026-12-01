@@ -67,14 +67,29 @@ class RecommendedSite(BaseModel):
     travel_seconds: int
 
 
+class NearbyEvidenceNote(BaseModel):
+    candidate_id: str
+    check: str
+    status: str
+    verdict_status: Literal["likely_open", "likely_closed", "uncertain"] | None = None
+    summary: str = ""
+    hours_text: str = ""
+    parking_note: str = ""
+    sightline_note: str = ""
+    evidence_quote: str = ""
+    source_url: str | None = None
+
+
 class NearbyResponse(BaseModel):
     status: Literal["go", "stay_home", "insufficient_data", "no_coverage", "pass_unavailable"]
+    source: Literal["pilot", "discovery"] = "pilot"
     site: RecommendedSite | None = None
     departure_time: datetime | None = None
     ready_time: datetime | None = None
     home_event: ViewingEvent | None = None
     event: ViewingEvent | None = None
     score_gain: int | None = None
+    evidence: list[NearbyEvidenceNote] = Field(default_factory=list)
 
 
 def load_pilot_catalog() -> PilotCatalog | None:
@@ -148,14 +163,23 @@ def mark_nearby_availability(selection: TonightRequest, forecast: TonightRespons
 
 def plan_nearby(selection: NearbyRequest) -> NearbyResponse:
     catalog = load_pilot_catalog()
-    if catalog is None or not _matches_origin(selection, catalog):
-        return NearbyResponse(status="no_coverage")
+    use_pilot = catalog is not None and _matches_origin(selection, catalog)
+    discovered = None
+    if not use_pilot:
+        from callisto.planning.discovery import DiscoveryUnavailable, Point, discover_shortlist
+
+        try:
+            discovered = discover_shortlist(
+                Point(selection.latitude, selection.longitude), use_cache=True,
+            )
+        except DiscoveryUnavailable:
+            return NearbyResponse(status="no_coverage")
 
     now = utc_now()
     anchor = selection.pass_start.astimezone(timezone.utc)
     batch = _load_iss_pass(anchor, now)
     if batch is None:
-        return NearbyResponse(status="pass_unavailable")
+        return NearbyResponse(status="pass_unavailable", source="pilot" if use_pilot else "discovery")
     satellite, start, end = batch
 
     home = Observer(selection.latitude, selection.longitude)
@@ -165,15 +189,21 @@ def plan_nearby(selection: NearbyRequest) -> NearbyResponse:
         with closing(open_ephemeris()) as ephemeris:
             occurrence = _matching_iss_window(satellite, home, start, end, ephemeris, anchor, now)
             if occurrence is None:
-                return NearbyResponse(status="pass_unavailable")
+                return NearbyResponse(status="pass_unavailable", source="pilot" if use_pilot else "discovery")
             home_events = _iss_options(
                 satellite, home, max(home_ready, occurrence.start), occurrence.end, ephemeris
             )
-            return _compare_sites(
-                catalog, selection, home, satellite, ephemeris, home_events, now, start, end, setup
+            if use_pilot:
+                assert catalog is not None
+                return _compare_sites(
+                    catalog, selection, home, satellite, ephemeris, home_events, now, start, end, setup
+                )
+            assert discovered is not None
+            return _compare_discovered_sites(
+                discovered, selection, home, satellite, ephemeris, home_events, now, start, end, setup
             )
     except ValueError:
-        return NearbyResponse(status="pass_unavailable")
+        return NearbyResponse(status="pass_unavailable", source="pilot" if use_pilot else "discovery")
 
 
 def _load_iss_pass(
@@ -251,3 +281,178 @@ def _compare_sites(
             departure_time=departure, ready_time=ready, home_event=baseline, event=event, score_gain=gain,
         )
     return NearbyResponse(status="insufficient_data" if uncertain else "stay_home", home_event=baseline)
+
+
+def _preview_travel_seconds(preview: dict) -> int | None:
+    status = preview.get("travel_status")
+    route_key = "walking_route" if status == "walkable" else "driving_route" if status == "drivable" else None
+    if route_key is None:
+        return None
+    route = preview.get(route_key)
+    if not isinstance(route, dict) or route.get("status") != "routed":
+        return None
+    seconds = route.get("seconds")
+    return round(seconds) if isinstance(seconds, (int, float)) and seconds >= 0 else None
+
+
+def _compare_discovered_sites(
+    discovered: dict,
+    selection: NearbyRequest,
+    home: Observer,
+    satellite: EarthSatellite,
+    ephemeris: SpiceKernel,
+    home_events: list[ViewingEvent],
+    now: datetime,
+    start: datetime,
+    end: datetime,
+    setup: timedelta,
+) -> NearbyResponse:
+    from callisto.planning.discovery import run_site_evidence
+    from callisto.planning.site_scoring import BatchScore, ScoredSite, ScoringPoint, apply_evidence
+
+    home_complete = [event for event in home_events if event.observability.data_status == "complete"]
+    if not home_complete:
+        return NearbyResponse(
+            status="insufficient_data", source="discovery", home_event=next(iter(home_events), None),
+        )
+    baseline = max(home_complete, key=lambda event: event.observability.score)
+
+    options = []
+    uncertain = False
+    previews_by_id: dict[str, dict] = {}
+    for preview in discovered.get("candidates", []):
+        travel_seconds = _preview_travel_seconds(preview)
+        if travel_seconds is None:
+            continue
+        observer = Observer(preview["latitude"], preview["longitude"])
+        distance = _distance_km(home, observer)
+        if not 0 < distance <= selection.radius_km:
+            continue
+        ready = now + timedelta(seconds=travel_seconds) + setup
+        for event in _iss_options(satellite, observer, max(start, ready), end, ephemeris):
+            if event.observability.data_status != "complete":
+                uncertain = True
+                continue
+            gain = event.observability.score - baseline.observability.score
+            if gain > _MIN_GAIN and event.observability.poor_viewing_reason is None:
+                previews_by_id[preview["id"]] = preview
+                options.append((gain, travel_seconds, preview, distance, event))
+
+    if not options:
+        return NearbyResponse(
+            status="insufficient_data" if uncertain else "stay_home",
+            source="discovery",
+            home_event=baseline,
+        )
+
+    options.sort(key=lambda item: (-item[0], item[1], item[2]["id"], item[4].look_time))
+    top_by_id: dict[str, tuple[int, int, dict, float, ViewingEvent]] = {}
+    for item in options:
+        site_id = item[2]["id"]
+        if site_id not in top_by_id:
+            top_by_id[site_id] = item
+        if len(top_by_id) >= 2:
+            break
+
+    top_scored = []
+    top_previews = []
+    for gain, _, preview, _, event in top_by_id.values():
+        point = ScoringPoint(
+            id=preview["id"],
+            latitude=preview["latitude"],
+            longitude=preview["longitude"],
+            kind=preview["kind"],
+            travel_status=preview["travel_status"],
+        )
+        top_scored.append(ScoredSite(
+            id=point.id,
+            status="needs_verification",
+            event=event,
+            score_gain=gain,
+            next_checks=point.verification_checks(),
+        ))
+        top_previews.append(preview)
+
+    batch = BatchScore(status="ranked", home_event=baseline, sites=top_scored)
+    evidence_run = run_site_evidence(batch, top_previews, use_cache=True)
+    ranked_batch = apply_evidence(batch, evidence_run.attempts)
+    site_status = {site.id: site.status for site in ranked_batch.sites}
+
+    notes = [
+        NearbyEvidenceNote(
+            candidate_id=attempt.candidate_id,
+            check=attempt.check,
+            status=attempt.status,
+            verdict_status=attempt.verdict.status if attempt.verdict else None,
+            summary=attempt.verdict.summary if attempt.verdict else "",
+            hours_text=attempt.verdict.hours_text if attempt.verdict else "",
+            parking_note=attempt.verdict.parking_note if attempt.verdict else "",
+            sightline_note=attempt.verdict.sightline_note if attempt.verdict else "",
+            evidence_quote=attempt.verdict.evidence_quote if attempt.verdict else "",
+            source_url=(
+                str(attempt.verdict.source_url) if attempt.verdict
+                else (str(attempt.sources[0].url) if attempt.sources else None)
+            ),
+        )
+        for attempt in evidence_run.attempts
+    ]
+
+    for site in ranked_batch.sites:
+        if site.status == "verified_closed":
+            continue
+        item = top_by_id.get(site.id)
+        if item is None:
+            continue
+        gain, travel_seconds, preview, distance, event = item
+        departure = utc_now()
+        ready = departure + timedelta(seconds=travel_seconds) + setup
+        if event.scored_from is None or ready > event.scored_from:
+            continue
+        return NearbyResponse(
+            status="go",
+            source="discovery",
+            site=RecommendedSite(
+                id=preview["id"],
+                name=preview["name"],
+                distance_km=distance,
+                travel_seconds=travel_seconds,
+            ),
+            departure_time=departure,
+            ready_time=ready,
+            home_event=baseline,
+            event=event,
+            score_gain=gain,
+            evidence=[note for note in notes if note.candidate_id == preview["id"]] or notes,
+        )
+
+    # Check if any remaining lower-ranked non-closed options exist beyond top 2.
+    for gain, travel_seconds, preview, distance, event in options:
+        if site_status.get(preview["id"]) == "verified_closed" or preview["id"] in top_by_id:
+            continue
+        departure = utc_now()
+        ready = departure + timedelta(seconds=travel_seconds) + setup
+        if event.scored_from is None or ready > event.scored_from:
+            continue
+        return NearbyResponse(
+            status="go",
+            source="discovery",
+            site=RecommendedSite(
+                id=preview["id"],
+                name=preview["name"],
+                distance_km=distance,
+                travel_seconds=travel_seconds,
+            ),
+            departure_time=departure,
+            ready_time=ready,
+            home_event=baseline,
+            event=event,
+            score_gain=gain,
+            evidence=notes,
+        )
+
+    return NearbyResponse(
+        status="insufficient_data" if uncertain else "stay_home",
+        source="discovery",
+        home_event=baseline,
+        evidence=notes,
+    )

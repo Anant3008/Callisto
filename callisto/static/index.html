@@ -5,20 +5,30 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <meta name="description" content="Plan a naked-eye look at bright planets or the International Space Station.">
+  <meta name="theme-color" content="#070B1A">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Callisto — Your night sky forecast">
+  <meta property="og:description" content="Find the planets and passes you can see from where you stand.">
   <title>Callisto · Tonight’s sky</title>
+  <link rel="stylesheet" href="/static/field.css">
   <link rel="stylesheet" href="/static/sky.css">
   <script src="/static/sky.js" defer></script>
 </head>
 <body>
+  <a class="skip" href="#main">Skip to forecast</a>
   <header class="masthead">
-    <span class="brand"><span class="orbit" aria-hidden="true"></span>Callisto</span>
+    <nav class="shell nav" aria-label="Main navigation">
+      <a class="brand" href="/" aria-label="Callisto home"><span class="brand-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5"/><ellipse cx="12" cy="12" rx="10" ry="3.8" transform="rotate(-37 12 12)"/></svg></span>Callisto</a>
+      <div class="nav-links"><a href="/#features">How it works</a><a href="/forecast" aria-current="page">Sky forecast</a></div>
+    </nav>
   </header>
-  <main>
+  <main id="main" class="shell forecast-shell">
     <section class="hero" aria-labelledby="headline">
       <div class="hero-content">
         <h1 id="headline">What can I see tonight?</h1>
         <p>Find out what’s worth a look, when to step outside, and which way to face.</p>
-        <form id="location-form">
+      </div>
+        <form class="glass" id="location-form">
           <label for="site">Observing location</label>
           <div class="location-row">
             <select id="site" name="site">
@@ -28,6 +38,7 @@
               <option value="singapore">Singapore</option>
               <option value="sydney">Sydney, Australia</option>
               <option value="new-york">New York, United States</option>
+              <option value="padua">Padua, Italy</option>
               <option value="custom">Enter coordinates</option>
             </select>
             <button type="submit" id="submit">Show tonight</button>
@@ -49,11 +60,14 @@
             <label>Time zone <input name="timezone" maxlength="100" placeholder="Europe/London" required></label>
           </fieldset>
         </form>
-      </div>
     </section>
     <section class="forecast" aria-labelledby="forecast-title">
       <h2 id="forecast-title">Your sky forecast</h2>
       <p id="status" role="status">Choose an observing location to see its forecast.</p>
+      <section id="planet-highlights" class="planet-highlights" aria-labelledby="highlights-title" hidden>
+        <h3 id="highlights-title">Planet highlights</h3>
+        <div id="highlight-cards"></div>
+      </section>
       <ul id="events" class="event-list"></ul>
       <p id="nearby-note" class="source-note" hidden></p>
       <button type="button" id="download-card" class="secondary" hidden>Download sky card</button>
@@ -61,16 +75,22 @@
       <p id="iss-note" class="source-note" hidden></p>
     </section>
   </main>
+  <footer class="app-footer"><div class="shell"><span>© 2026 Callisto</span><a href="/#privacy">Privacy</a><a href="/#terms">Terms</a><a href="https://github.com/Anant3008/Callisto/issues">Contact</a></div></footer>
   <template id="event-template">
     <li class="event">
       <div>
         <p class="verdict"></p>
         <h3 class="target"></h3>
         <p class="viewing-note"></p>
+        <aside class="planet-history" hidden></aside>
       </div>
       <div class="look">
         <p class="look-time"></p>
         <p class="direction"></p>
+      </div>
+      <div class="why-score" hidden>
+        <p class="why-score-summary"></p>
+        <div class="cloud-strip" aria-label="Hourly cloud cover"></div>
       </div>
       <details>
         <summary>Forecast details</summary>
@@ -87,6 +107,10 @@
       <div class="nearby" hidden>
         <button type="button" class="nearby-button secondary" hidden>Compare nearby sites</button>
         <p class="nearby-result" role="status" hidden></p>
+      </div>
+      <div class="discover" hidden>
+        <button type="button" class="discover-button secondary">Compare nearby sites</button>
+        <div class="discover-result" role="status" hidden></div>
       </div>
     </li>
   </template>

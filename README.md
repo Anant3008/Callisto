@@ -26,15 +26,100 @@ The endpoint returns `{"status":"ok"}`. Interactive API docs are at [localhost:8
 | `callisto/astronomy/` | Observer geometry, orbital windows, photometry, and sky brightness |
 | `callisto/conditions/` | Weather intervals and observability scoring |
 | `callisto/planning/` | Local forecasts, nearby comparisons, site discovery, and batch scoring |
+| `callisto/agents/` | Bounded evidence research for shortlisted viewing sites |
 | `callisto/providers/` | Weather, orbital snapshots, and skyglow raster adapters |
 | `callisto/static/` | Browser interface served by `callisto.main` |
 | `pilots/`, `tests/` | Pilot configurations and regression checks |
 
 Run `uv run --locked python -m callisto.iss_cache` to refresh the ISS snapshot. Run `uv run --locked python -m callisto.discovery --help` for the site-discovery preview.
 
+### Nearby evidence & deterministic evals
+
+Copy [`.env.example`](.env.example) to `.env` and fill in keys for your chosen provider (`openai`, `groq`, or `ollama`). Pass `--env-file .env` to `uv run` to load it. Use a current ISS pass start from `/v1/tonight`.
+
+```bash
+cp .env.example .env
+uv run --locked --env-file .env python -m callisto.discovery "$LATITUDE" "$LONGITUDE" --pass-start "$PASS_START" --agent
+```
+
+Callisto scores discovered OpenStreetMap/OSRM sites first (cached on disk for 7 days in `CALLISTO_DISCOVERY_CACHE`). If sites qualify (`> 10` point gain), `--agent` and `/v1/sites/discover` (or `/v1/nearby` when outside a configured pilot catalog) run up to three searches, fetch top candidate pages, extract structured access verdicts (`likely_open`, `likely_closed`, `uncertain`, `hours_text`, `parking_note`, `sightline_note`), and reject any verdict whose `evidence_quote` does not appear verbatim in the fetched page. Sites confirmed `verified_closed` are excluded before recommending a trip.
+
+Add `--adaptive` to let the model select search order across the 3-lookup budget. When `CALLISTO_AGENT_PROVIDER` is unset, Callisto defaults to OpenAI (`gpt-4o-mini` + `OPENAI_API_KEY`). For Groq+Tavily, set `CALLISTO_AGENT_PROVIDER=groq` with `GROQ_API_KEY` and `TAVILY_API_KEY`. For Ollama Cloud, set `CALLISTO_AGENT_PROVIDER=ollama` and `OLLAMA_API_KEY`. Without API keys, the deterministic forecast, scoring, and discovery pipeline still runs and surfaces an explicit unverified state.
+
+#### Sample `/v1/sites/discover` trace (without live API keys required to inspect)
+
+```json
+{
+  "iss_scoring": {
+    "status": "ranked",
+    "sites": [
+      {
+        "id": "https://www.openstreetmap.org/way/123",
+        "status": "verified_open",
+        "score_gain": 18,
+        "evidence": [
+          {
+            "check": "event_time_access",
+            "status": "verified_open",
+            "verdict_status": "likely_open",
+            "summary": "Grounds remain open until 23:00.",
+            "hours_text": "open until 23:00 nightly",
+            "evidence_quote": "Observatory Hill grounds remain open until 23:00 nightly.",
+            "source_url": "https://parks.example.org/hill"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+#### Offline agent evaluation suite
+
+Run the deterministic offline test and evaluation suites (zero API keys or network required):
+
+```bash
+uv run --locked python -m unittest discover -s tests
+node tests/test_sky.cjs
+uv run --locked python -m tests.eval_agents
+```
+
+Sample output from `python -m tests.eval_agents`:
+
+```text
+Tool-call validity rate: 3/3
+Hallucinated URL / ungrounded quote rejection rate: 4/4
+Open/closed classification under 3-lookup budget: 4/4
+Overall eval pass rate: 11/11
+```
+
 ## Local observing forecast
 
-Open [localhost:8000](http://localhost:8000) to find viewing windows for Mercury, Venus, Mars, Jupiter, Saturn and the ISS, inspect the score factors, and download a PNG with up to three recommendations. Direct `POST /v1/tonight` clients can set `include_additional_planets: true` to request the expanded catalog. Requests without that field retain Venus and ISS coverage.
+Open the [landing page](http://localhost:8000) or go directly to the [forecast](http://localhost:8000/forecast) to find viewing windows for Mercury, Venus, Mars, Jupiter, Saturn and the ISS, inspect the score factors, and download a PNG with up to three recommendations. Direct `POST /v1/tonight` clients can set `include_additional_planets: true` to request the expanded catalog. Requests without that field retain Venus and ISS coverage.
+
+### Planet highlights
+
+The forecast page shows locally visible Moon–planet and planet–planet pairings with a separate 0–10 highlight score. Direct API clients can request the same cards with `include_highlights: true` and `include_additional_planets: true` on `POST /v1/tonight`. Callisto samples overlapping local viewing windows at ten-minute intervals and at the window edges and midpoint. It considers pairs within 6° with both bodies at least 10° up. The score uses separation and is capped by cloud cover, transparency, and the lower body's altitude. Missing weather leaves the score unavailable. Missing skyglow data caps the score at 8.
+
+The forecast serves the computed highlights immediately and schedules non-blocking background enrichment when provider credentials are configured (polled by `/forecast` via `POST /v1/highlights/enrich`). A separate worker can also populate the cache using `CALLISTO_AGENT_PROVIDER` (`openai`, `groq`, or `ollama`) to add source-linked reading and a geometry-validated observing tip. The worker shares its cache by UTC date and pair. Related reading adds context while the forecast uses the computed geometry and weather for times, directions, and scores.
+
+```bash
+uv run --locked --env-file .env python -m callisto.agents.planet_research --location 51.4779 0 Europe/London
+```
+
+Run this command periodically for a public reference location, or pipe a forecast JSON response into the worker with no arguments. It handles the first three highlights, uses `GROQ_API_KEY` and `TAVILY_API_KEY`, and reads and writes the directory specified by `CALLISTO_HIGHLIGHT_CACHE` (default `~/.cache/callisto/highlights`). Use the same cache directory for the worker and web app. Each entry is fresh for two days.
+
+### Local astronomy history
+
+Planet cards can show a reviewed historical observation from the city or nearby observatory when its planet and calendar month match the local look time. Built-in reviewed entries cover Greenwich, New Delhi, Singapore, Sydney, New York, and Padua, and are independent of the highlight score.
+
+```bash
+uv run --locked --env-file .env python -m callisto.agents.history_research --city "Padua, Italy" --planet Jupiter --month 1
+```
+
+The worker uses at most two Tavily searches and returns a source, verbatim evidence excerpt, and draft copy for review. Confirm the location, date, planet, and wording before publishing. Add reviewed entries to a JSON array referenced by `CALLISTO_PLANET_HISTORY_CATALOG`. Each entry has `planet`, `place`, `latitude`, `longitude`, `occurred_on` (ISO date), `headline`, `fact`, `line`, and `source` with `title` and `url`. Optional `radius_km` defaults to 25 and is capped at 40.
+
+### Observing conditions
 
 The score uses Open-Meteo cloud cover and surface visibility. Surface visibility is a proxy for atmospheric transparency. The score uses weather for the recommended interval. A separate cloud outlook covers the full viewing window. Incomplete cloud coverage in the recommended interval leaves the score unreported. Missing surface visibility or atlas coverage marks an available score as partial. Positive complete scores rank ahead of positive partial scores. Zero-score windows appear below both and are excluded from the PNG.
 
@@ -61,7 +146,7 @@ CALLISTO_SKYGLOW_RASTER=/path/to/World_Atlas_2015.tif uv run --locked --extra sk
 
 ## Nearby ISS pilot
 
-From an ISS viewing card, choose **Compare nearby sites**. The pilot checks sites within 50 km of the selected origin and allows one minute for setup. It compares the same pass at each location and recommends a trip only when complete scores differ by more than 10 points.
+From an ISS viewing card, choose **Compare nearby sites**. When a configured `CALLISTO_NEARBY_CATALOG` covers the origin, Callisto evaluates those verified pilot sites within 50 km. For any other city or custom coordinates, `/v1/nearby` falls back to cached Overpass + OSRM discovery (`site_scoring.py`) plus bounded `site_evidence` access verification for the top winning candidates, excluding sites confirmed closed at event time. It recommends a trip only when complete scores differ by more than 10 points.
 
 Set `CALLISTO_NEARBY_CATALOG` to a server-side JSON file with the following fields. Use a public starting point and verified public destinations. Travel times are configured estimates from that exact origin. Access times are absolute timestamps with offsets, so update them for each pilot night. The pilot also needs a fresh ISS snapshot and the light-pollution raster above.
 

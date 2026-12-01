@@ -6,9 +6,10 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from callisto.agents.site_evidence import EvidenceAttempt, EvidenceRun, EvidenceVerdict
 from callisto.conditions.weather import CloudHour
 from callisto.main import app
-from callisto.planning import nearby, tonight
+from callisto.planning import discovery, nearby, tonight
 from callisto.planning.tonight import TonightRequest
 
 ELEMENTS = Path(__file__).parent / "fixtures" / "celestrak_iss.csv"
@@ -96,7 +97,76 @@ class NearbyReplayTests(unittest.TestCase):
 
     def test_unconfigured_origin_leaves_local_forecast_available(self):
         self.catalog = None
-        self.assertEqual(self.compare()["status"], "no_coverage")
+        with patch.object(discovery, "discover_shortlist", side_effect=discovery.DiscoveryUnavailable("offline")):
+            self.assertEqual(self.compare()["status"], "no_coverage")
+
+    def test_unconfigured_origin_falls_back_to_discovery_and_filters_closed_sites(self):
+        self.catalog = None
+        candidates = [
+            {
+                "id": "https://www.openstreetmap.org/way/closed",
+                "name": "Closed Hill",
+                "kind": "park_entrance",
+                "latitude": 40.7,
+                "longitude": -83.7,
+                "travel_status": "walkable",
+                "walking_route": {"status": "routed", "seconds": EARLY_TRAVEL_SECONDS},
+                "driving_route": None,
+                "map_point": {"url": "https://www.openstreetmap.org/node/1", "access_tags": {}},
+                "search_hints": {},
+            },
+            {
+                "id": "https://www.openstreetmap.org/way/open",
+                "name": "Open Meadow",
+                "kind": "viewpoint",
+                "latitude": 40.75,
+                "longitude": -83.75,
+                "travel_status": "walkable",
+                "walking_route": {"status": "routed", "seconds": EARLY_TRAVEL_SECONDS},
+                "driving_route": None,
+                "map_point": {"url": "https://www.openstreetmap.org/node/2", "access_tags": {}},
+                "search_hints": {},
+            },
+        ]
+        evidence = EvidenceRun(
+            status="finished",
+            attempts=[
+                EvidenceAttempt(
+                    candidate_id="https://www.openstreetmap.org/way/closed",
+                    check="event_time_access",
+                    status="verified_closed",
+                    verdict=EvidenceVerdict(
+                        status="likely_closed",
+                        source_url="https://parks.example.org/closed",
+                        summary="Park closes at dusk.",
+                        hours_text="closes at dusk",
+                        evidence_quote="Park closes at dusk daily.",
+                    ),
+                ),
+                EvidenceAttempt(
+                    candidate_id="https://www.openstreetmap.org/way/open",
+                    check="event_time_access",
+                    status="verified_open",
+                    verdict=EvidenceVerdict(
+                        status="likely_open",
+                        source_url="https://parks.example.org/open",
+                        summary="Open 24 hours.",
+                        hours_text="open 24 hours",
+                        evidence_quote="Meadow paths stay open 24 hours.",
+                    ),
+                ),
+            ],
+        )
+        with (
+            patch.object(discovery, "discover_shortlist", return_value={"candidates": candidates}),
+            patch.object(discovery, "run_site_evidence", return_value=evidence),
+        ):
+            result = self.compare()
+        self.assertEqual(result["status"], "go")
+        self.assertEqual(result["source"], "discovery")
+        self.assertEqual(result["site"]["name"], "Open Meadow")
+        self.assertEqual(result["evidence"][0]["verdict_status"], "likely_open")
+        self.assertEqual(result["evidence"][0]["hours_text"], "open 24 hours")
 
     def test_unmatched_pass_cannot_trigger_a_site_lookup(self):
         unrelated = NOW + timedelta(minutes=5)

@@ -28,6 +28,7 @@ from callisto.conditions.scoring import Observability, lunar_glare, score_window
 from callisto.conditions.weather import (
     CloudHour, ForecastDataError, choose_cloud_segment, cloud_factor, scored_interval, surface_visibility,
 )
+from callisto.planning.highlights import PlanetHighlight, PlanetStory, find_highlights
 from callisto.planning.venus_timing import VenusTimingComparison, compare_venus_twilight_times
 from callisto.providers.celestrak import OrbitalDataError, parse_iss_csv
 from callisto.providers.iss_cache import iss_cache_path, iss_valid_interval
@@ -48,6 +49,7 @@ class TonightRequest(BaseModel):
     timezone: str = Field(max_length=100)
     night: Literal["auto", "tonight", "previous"] = "auto"
     include_additional_planets: bool = False
+    include_highlights: bool = False
 
     @field_validator("timezone")
     @classmethod
@@ -55,6 +57,12 @@ class TonightRequest(BaseModel):
         if value not in _TIMEZONES:
             raise ValueError("Use an IANA time zone such as Europe/London")
         return value
+
+
+class CloudPoint(BaseModel):
+    time: datetime
+    cloud_pct: int
+    factor: float | None = None
 
 
 class ViewingEvent(BaseModel):
@@ -68,6 +76,7 @@ class ViewingEvent(BaseModel):
     cloud_factor: float | None
     look_cloud_factor: float | None
     observability: Observability
+    hourly_clouds: list[CloudPoint] = Field(default_factory=list)
     photometry: Photometry | None = None
     iss_brightness: ISSBrightness | None = None
     detection: DetectionEstimate | None = None
@@ -84,6 +93,8 @@ class TonightResponse(BaseModel):
     iss_epoch: datetime | None
     events: list[ViewingEvent]
     nearby_available: bool = False
+    highlights: list[PlanetHighlight] | None = None
+    planet_stories: list[PlanetStory] = Field(default_factory=list)
 
 
 def utc_now() -> datetime:
@@ -109,6 +120,7 @@ def forecast_tonight(selection: TonightRequest) -> TonightResponse:
         return TonightResponse(
             observing_date=observing_date, timezone=selection.timezone,
             iss_status="not_checked", iss_epoch=None, events=[],
+            highlights=[] if selection.include_highlights else None,
         )
 
     observer = Observer(selection.latitude, selection.longitude)
@@ -163,10 +175,16 @@ def forecast_tonight(selection: TonightRequest) -> TonightResponse:
             evaluate_window(target, window, observer, ephemeris, satellite, forecast, skyglow)
             for target, window in windows
         ]
+        highlights = None
+        if selection.include_highlights:
+            highlights = find_highlights(
+                [(target, window) for target, window in windows if target != "ISS"],
+                observer, ephemeris, forecast, skyglow,
+            )
     events.sort(key=_event_rank)
     return TonightResponse(
         observing_date=observing_date, timezone=selection.timezone,
-        iss_status=iss_status, iss_epoch=iss_epoch, events=events,
+        iss_status=iss_status, iss_epoch=iss_epoch, events=events, highlights=highlights,
     )
 
 
@@ -235,6 +253,17 @@ def evaluate_window(
         detection = estimate_dark_sky_detection(
             photometry, position.elevation_deg, sun.elevation_deg,
         )
+    hourly_clouds = [
+        CloudPoint(
+            time=hour.start,
+            cloud_pct=round((1 - hour.factor) * 100),
+            factor=hour.factor,
+        )
+        for hour in hours
+        if hour.factor is not None
+        and hour.start + timedelta(hours=1) > window.start
+        and hour.start < window.end
+    ]
     return ViewingEvent(
         target=target,
         window_start=window.start,
@@ -246,6 +275,7 @@ def evaluate_window(
         cloud_factor=factor,
         look_cloud_factor=look_factor,
         observability=observability,
+        hourly_clouds=hourly_clouds,
         photometry=photometry,
         iss_brightness=iss_brightness,
         detection=detection,

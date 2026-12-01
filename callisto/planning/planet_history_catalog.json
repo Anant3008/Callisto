@@ -1,0 +1,86 @@
+[
+  {
+    "planet": "Venus",
+    "place": "Royal Observatory, Greenwich",
+    "latitude": 51.4779,
+    "longitude": 0.0,
+    "occurred_on": "1769-06-03",
+    "headline": "Maskelyne times the transit of Venus from Greenwich",
+    "fact": "On June 3, 1769, Astronomer Royal Nevil Maskelyne observed the transit of Venus from the Royal Observatory, Greenwich, pairing local timings with British expeditions abroad to refine the distance to the Sun.",
+    "line": "From Flamsteed’s hill, a dark dot crossing the Sun helped measure the Solar System.",
+    "source": {
+      "url": "https://en.wikipedia.org/wiki/Nevil_Maskelyne",
+      "title": "Nevil Maskelyne · Royal Observatory Greenwich transit of Venus"
+    }
+  },
+  {
+    "planet": "Venus",
+    "place": "Greenwich, London",
+    "latitude": 51.4779,
+    "longitude": 0.0,
+    "occurred_on": "1882-12-06",
+    "headline": "Greenwich coordinates the 1882 transit of Venus",
+    "fact": "On December 6, 1882, British expeditions organized with the Royal Observatory, Greenwich recorded the second 19th-century transit of Venus using precision regulators and portable telescopes.",
+    "line": "Two winter transits eight years apart turned Greenwich clocks toward the Sun.",
+    "source": {
+      "url": "https://en.wikipedia.org/wiki/1882_transit_of_Venus",
+      "title": "1882 transit of Venus · Historical overview"
+    }
+  },
+  {
+    "planet": "Venus",
+    "place": "New Delhi, India",
+    "latitude": 28.6139,
+    "longitude": 77.209,
+    "occurred_on": "2004-06-08",
+    "headline": "New Delhi watches the 2004 transit of Venus",
+    "fact": "On June 8, 2004, observers in New Delhi—near the historic masonry instruments of Jantar Mantar and at Rashtrapati Bhavan—watched Venus cross the solar disk in the first transit since 1882.",
+    "line": "More than a century after the last crossing, Venus drifted across the afternoon Sun over Delhi.",
+    "source": {
+      "url": "https://en.wikipedia.org/wiki/2004_transit_of_Venus",
+      "title": "2004 transit of Venus · Observations"
+    }
+  },
+  {
+    "planet": "Jupiter",
+    "place": "Science Centre Observatory, Singapore",
+    "latitude": 1.3521,
+    "longitude": 103.8198,
+    "occurred_on": "2020-12-21",
+    "headline": "Singapore watches the Great Conjunction of Jupiter and Saturn",
+    "fact": "On December 21, 2020, skywatchers in Singapore and the Science Centre Observatory observed Jupiter and Saturn separated by just 0.1 degrees in the southwestern twilight sky, their closest visible alignment since 1226.",
+    "line": "Just above the equatorial skyline, two giant worlds nearly merged into one bright point.",
+    "source": {
+      "url": "https://www.science.edu.sg",
+      "title": "Science Centre Singapore · Observatory"
+    }
+  },
+  {
+    "planet": "Venus",
+    "place": "Sydney Observatory, Australia",
+    "latitude": -33.8688,
+    "longitude": 151.2093,
+    "occurred_on": "1874-12-09",
+    "headline": "Sydney Observatory records the 1874 transit of Venus",
+    "fact": "On December 9, 1874, Government Astronomer Henry Chamberlain Russell observed and photographed the transit of Venus from Sydney Observatory to help determine the Earth-Sun distance.",
+    "line": "Above Sydney Harbour, plates and brass telescopes caught Venus grazing the Sun’s edge.",
+    "source": {
+      "url": "https://en.wikipedia.org/wiki/Sydney_Observatory",
+      "title": "Sydney Observatory · 1874 transit of Venus"
+    }
+  },
+  {
+    "planet": "Venus",
+    "place": "Columbia College, New York",
+    "latitude": 40.7128,
+    "longitude": -74.006,
+    "occurred_on": "1882-12-06",
+    "headline": "New York turns its telescopes to the 1882 transit of Venus",
+    "fact": "On December 6, 1882, astronomers at Columbia College and observers across New York City tracked Venus across the solar disk in the final transit of Venus of the nineteenth century.",
+    "line": "Winter crowds and rooftop telescopes paused across Manhattan as Venus crossed the Sun.",
+    "source": {
+      "url": "https://en.wikipedia.org/wiki/1882_transit_of_Venus",
+      "title": "1882 transit of Venus · New York observations"
+    }
+  }
+]

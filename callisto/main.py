@@ -1,11 +1,16 @@
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, Response
+from fastapi import FastAPI, HTTPException, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from callisto.agents.planet_research import (
+    ForecastHighlights, enrich_highlights, has_configured_provider, schedule_missing_highlights,
+)
+from callisto.planning.discovery import DiscoveryUnavailable, Point, discover_and_score
 from callisto.planning.nearby import NearbyRequest, NearbyResponse, mark_nearby_availability, plan_nearby
+from callisto.planning.planet_history import match_stories
 from callisto.planning.tonight import TonightRequest, TonightResponse, forecast_tonight
 
 _STATIC = Path(__file__).with_name("static")
@@ -20,6 +25,11 @@ app.mount("/static", StaticFiles(directory=_STATIC), name="static")
 
 @app.get("/", include_in_schema=False)
 def home() -> FileResponse:
+    return FileResponse(_STATIC / "landing.html")
+
+
+@app.get("/forecast", include_in_schema=False)
+def forecast_page() -> FileResponse:
     return FileResponse(_STATIC / "index.html")
 
 
@@ -28,13 +38,41 @@ def tonight(selection: TonightRequest, response: Response) -> TonightResponse:
     response.headers["Cache-Control"] = "no-store"
     forecast = forecast_tonight(selection)
     mark_nearby_availability(selection, forecast)
+    if forecast.highlights:
+        enrich_highlights(forecast.highlights)
+        schedule_missing_highlights(forecast.highlights)
+    if selection.include_highlights:
+        forecast.planet_stories = match_stories(selection, forecast)
     return forecast
+
+
+@app.post("/v1/highlights/enrich")
+def enrich_highlight_cards(payload: ForecastHighlights, response: Response) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    highlights = payload.highlights
+    enrich_highlights(highlights)
+    pending = has_configured_provider() and any(
+        not item.sources and not item.observing_tip for item in highlights[:3]
+    )
+    return {
+        "highlights": [item.model_dump(mode="json") for item in highlights],
+        "pending": pending,
+    }
 
 
 @app.post("/v1/nearby")
 def nearby(selection: NearbyRequest, response: Response) -> NearbyResponse:
     response.headers["Cache-Control"] = "no-store"
     return plan_nearby(selection)
+
+
+@app.post("/v1/sites/discover")
+def discover_sites(selection: NearbyRequest, response: Response) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return discover_and_score(Point(selection.latitude, selection.longitude), selection.pass_start)
+    except DiscoveryUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @app.get("/healthz", tags=["system"])

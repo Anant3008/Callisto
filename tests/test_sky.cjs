@@ -4,10 +4,21 @@ const { join } = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
+function makeNode() {
+  const children = [];
+  return {
+    children,
+    append(...items) { children.push(...items); },
+    replaceChildren(...items) { children.length = 0; children.push(...items); },
+    set textContent(value) { this._text = value; if (value === "") children.length = 0; },
+    get textContent() { return this._text ?? ""; },
+  };
+}
+
 function setupRender(fetch) {
   const nodes = new Map();
   function querySelector(selector) {
-    if (!nodes.has(selector)) nodes.set(selector, {});
+    if (!nodes.has(selector)) nodes.set(selector, makeNode());
     return nodes.get(selector);
   }
   querySelector("#coordinates").elements = { timezone: {} };
@@ -21,7 +32,21 @@ function setupRender(fetch) {
     toDataURL: () => "data:image/png;base64,fixture",
   };
   const context = vm.createContext({
-    fetch, document: { querySelector, createElement: (tag) => tag === "canvas" ? canvas : anchor },
+    fetch,
+    document: {
+      querySelector,
+      createElement: (tag) => {
+        if (tag === "canvas") return canvas;
+        const node = makeNode();
+        if (tag === "a") {
+          node.click = function () {
+            anchor.download = this.download;
+            anchor.clicked = true;
+          };
+        }
+        return node;
+      },
+    },
   });
   vm.runInContext(readFileSync(join(__dirname, "../callisto/static/sky.js"), "utf8"), context);
   return { render: context.render, querySelector, drawn, anchor };
@@ -105,7 +130,10 @@ test("an ISS card can compare sites and show the reachable window", async () => 
     }) };
   });
   render({ timezone: location.timezone, observing_date: "2014-01-22", iss_status: "ready", nearby_available: true,
-    events: [event] }, "Home", location);
+    events: [{ ...event, hourly_clouds: [{ time: "2014-01-23T11:00:00Z", cloud_pct: 10, factor: 0.9 }] }] }, "Home", location);
+  assert.match(querySelector(".why-score-summary").textContent, /Why this score:.*Score 30\/100/);
+  assert.equal(querySelector(".cloud-strip").children.length, 1);
+  assert.match(querySelector(".cloud-strip").children[0].textContent, /10%/);
   const button = querySelector(".nearby-button");
   assert.equal(button.hidden, false);
   await button.onclick();
@@ -132,4 +160,73 @@ test("the main card gives a plain-English verdict and hides unsupported nearby t
   assert.equal(querySelector(".nearby-button").hidden, true);
   assert.match(querySelector("#nearby-note").textContent, /Nearby suggestions aren’t available here/);
   assert.ok(!querySelector(".look-time").textContent.includes("GMT"));
+});
+
+test("planet highlights, history stories, and site discovery verification render on cards", async () => {
+  const instant = "2026-01-15T20:00:00Z";
+  const siteId = "https://www.openstreetmap.org/way/1";
+  const location = { latitude: 45.4064, longitude: 11.8768, timezone: "Europe/Rome" };
+  const { render, querySelector } = setupRender(async (url) => {
+    assert.equal(url, "/v1/sites/discover");
+    return {
+      ok: true,
+      json: async () => ({
+        candidates: [{ id: siteId, name: "Prato Park", travel_status: "walkable",
+          walking_route: { within_walking_budget: true, seconds: 600 } }],
+        iss_scoring: { status: "ranked", sites: [{ id: siteId, status: "needs_verification", score_gain: 15 }] },
+        agent_evidence: {
+          status: "finished",
+          attempts: [{
+            candidate_id: siteId,
+            check: "event_time_access",
+            status: "verified_open",
+            verdict: {
+              status: "likely_open",
+              source_url: "https://parks.example.org/prato",
+              summary: "Open until midnight.",
+              hours_text: "Open daily until 24:00",
+              evidence_quote: "Open daily until 24:00",
+            },
+          }],
+        },
+      }),
+    };
+  });
+  render({
+    timezone: location.timezone, observing_date: "2026-01-15", iss_status: "ready",
+    nearby_available: false,
+    highlights: [{
+      planet: "Jupiter", companion: "Moon", look_time: instant, azimuth_deg: 150, elevation_deg: 40,
+      separation_deg: 2.1, score: 9,
+      line: "Look southeast about halfway up the sky; binoculars separate them clearly.",
+      observing_tip: "Look southeast about halfway up the sky; binoculars separate them clearly.",
+      sources: [{ url: "https://www.nasa.gov/jupiter", title: "NASA" }],
+    }],
+    planet_stories: [{
+      planet: "Jupiter", place: "Padua, Italy", occurred_on: "1610-01-07",
+      headline: "Galileo observes Jupiter", fact: "Observed moons.", line: "Three pinpricks of light.",
+      source: { url: "https://www.jpl.nasa.gov/galileo", title: "JPL" },
+    }],
+    events: [
+      { target: "Jupiter", window_start: instant, window_end: instant, look_time: instant,
+        azimuth_deg: 150, elevation_deg: 40, look_cloud_factor: 1, cloud_factor: 1,
+        observability: { score: 80, interval_cloud_factor: 1, elevation_factor: 0.8,
+          moonlight_penalty: 0, moon_separation_deg: 90, transparency_factor: 1, data_status: "complete" } },
+      { target: "ISS", window_start: instant, window_end: instant, look_time: instant,
+        azimuth_deg: 90, elevation_deg: 35, look_cloud_factor: 1, cloud_factor: 1,
+        observability: { score: 60, interval_cloud_factor: 1, elevation_factor: 0.6,
+          moonlight_penalty: 0, moon_separation_deg: 90, transparency_factor: 1, data_status: "complete" } },
+    ],
+  }, "Padua, Italy", location);
+
+  assert.equal(querySelector("#planet-highlights").hidden, false);
+  assert.equal(querySelector("#highlight-cards").children.length, 1);
+  assert.equal(querySelector(".planet-history").hidden, false);
+  assert.equal(querySelector(".discover").hidden, false);
+  await querySelector(".discover-button").onclick();
+  const children = querySelector(".discover-result").children;
+  assert.match(children[0].textContent, /Prato Park \(\+15 pts/);
+  assert.match(children[1].textContent, /AI-verified · Verified likely open/);
+  assert.match(children[2].textContent, /Open daily until 24:00/);
+  assert.match(children[3].textContent, /Hours: Open daily until 24:00/);
 });

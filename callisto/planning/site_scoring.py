@@ -18,6 +18,18 @@ from callisto.providers.skyglow import artificial_skyglow
 VerificationCheck = Literal["event_time_access", "local_sightline", "observation_point", "parking", "route"]
 
 
+class SiteEvidenceNote(BaseModel):
+    check: str
+    status: str
+    verdict_status: Literal["likely_open", "likely_closed", "uncertain"] | None = None
+    summary: str = ""
+    hours_text: str = ""
+    parking_note: str = ""
+    sightline_note: str = ""
+    evidence_quote: str = ""
+    source_url: str | None = None
+
+
 class ScoringPoint(BaseModel):
     id: str
     latitude: float = Field(ge=-90, le=90)
@@ -42,11 +54,18 @@ class ScoringPoint(BaseModel):
 class ScoredSite(BaseModel):
     id: str
     status: Literal[
-        "needs_verification", "below_gain_threshold", "poor_viewing", "insufficient_data", "no_viewing_window",
+        "verified_open",
+        "verified_closed",
+        "needs_verification",
+        "below_gain_threshold",
+        "poor_viewing",
+        "insufficient_data",
+        "no_viewing_window",
     ]
     event: ViewingEvent | None = None
     score_gain: int | None = None
     next_checks: list[VerificationCheck] = Field(default_factory=list)
+    evidence: list[SiteEvidenceNote] = Field(default_factory=list)
 
 
 class BatchScore(BaseModel):
@@ -142,3 +161,56 @@ def score_candidates(home: Observer, pass_start: AwareDatetime, points: list[Sco
         site.id,
     ))
     return BatchScore(status="ranked", home_event=baseline, iss_epoch=epoch, sites=sites)
+
+
+def apply_evidence(batch: BatchScore, attempts: list) -> BatchScore:
+    """Apply grounded evidence verdicts to filter closed sites and highlight verified openings."""
+    if batch.status != "ranked" or not attempts:
+        return batch
+    by_site: dict[str, list[SiteEvidenceNote]] = {}
+    for attempt in attempts:
+        verdict = getattr(attempt, "verdict", None)
+        fallback_url = str(attempt.sources[0].url) if getattr(attempt, "sources", None) else None
+        note = SiteEvidenceNote(
+            check=attempt.check,
+            status=attempt.status,
+            verdict_status=verdict.status if verdict else None,
+            summary=verdict.summary if verdict else "",
+            hours_text=getattr(verdict, "hours_text", "") if verdict else "",
+            parking_note=getattr(verdict, "parking_note", "") if verdict else "",
+            sightline_note=getattr(verdict, "sightline_note", "") if verdict else "",
+            evidence_quote=verdict.evidence_quote if verdict else "",
+            source_url=str(verdict.source_url) if verdict else fallback_url,
+        )
+        by_site.setdefault(attempt.candidate_id, []).append(note)
+
+    updated: list[ScoredSite] = []
+    for site in batch.sites:
+        notes = by_site.get(site.id, [])
+        if not notes or site.status != "needs_verification":
+            updated.append(site.model_copy(update={"evidence": notes}) if notes else site)
+            continue
+        if any(note.status == "verified_closed" or note.verdict_status == "likely_closed" for note in notes):
+            new_status = "verified_closed"
+        elif any(note.status == "verified_open" or note.verdict_status == "likely_open" for note in notes):
+            new_status = "verified_open"
+        else:
+            new_status = site.status
+        updated.append(site.model_copy(update={"status": new_status, "evidence": notes}))
+
+    status_order = {
+        "verified_open": 0,
+        "needs_verification": 1,
+        "below_gain_threshold": 2,
+        "poor_viewing": 3,
+        "verified_closed": 4,
+        "insufficient_data": 5,
+        "no_viewing_window": 6,
+    }
+    updated.sort(key=lambda site: (
+        status_order[site.status],
+        site.score_gain is None,
+        -(site.score_gain or 0),
+        site.id,
+    ))
+    return batch.model_copy(update={"sites": updated})
