@@ -76,6 +76,13 @@ class BatchScore(BaseModel):
     sites: list[ScoredSite] = Field(default_factory=list)
 
 
+def _has_comparable_weather(event: ViewingEvent, *, require_skyglow: bool = False) -> bool:
+    obs = event.observability
+    if obs.score is None or obs.transparency_factor is None:
+        return False
+    return not require_skyglow or obs.skyglow_factor is not None
+
+
 def _best_event(events: list[ViewingEvent], *, prefer_clear: bool) -> ViewingEvent | None:
     evidence_rank = {"unavailable": 0, "partial": 1, "complete": 2}
     return max(events, key=lambda event: (
@@ -88,7 +95,8 @@ def _best_event(events: list[ViewingEvent], *, prefer_clear: bool) -> ViewingEve
 def _site_result(point: ScoringPoint, event: ViewingEvent | None, baseline: ViewingEvent) -> ScoredSite:
     if event is None:
         return ScoredSite(id=point.id, status="no_viewing_window")
-    if event.observability.data_status != "complete":
+    require_skyglow = baseline.observability.skyglow_factor is not None
+    if not _has_comparable_weather(event, require_skyglow=require_skyglow):
         return ScoredSite(id=point.id, status="insufficient_data", event=event)
     gain = event.observability.score - baseline.observability.score
     if event.observability.poor_viewing_reason is not None:
@@ -151,7 +159,7 @@ def score_candidates(home: Observer, pass_start: AwareDatetime, points: list[Sco
             ], prefer_clear=index != 0)
 
     baseline = best[0]
-    if baseline is None or baseline.observability.data_status != "complete":
+    if baseline is None or not _has_comparable_weather(baseline):
         return BatchScore(status="insufficient_baseline", home_event=baseline, iss_epoch=epoch)
     sites = [_site_result(point, event, baseline) for point, event in zip(points, best[1:], strict=True)]
     sites.sort(key=lambda site: (

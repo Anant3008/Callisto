@@ -1,4 +1,5 @@
 import json
+import os
 import unittest
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
@@ -275,3 +276,41 @@ class HighlightsAndHistoryTests(unittest.TestCase):
         })
         self.assertEqual(enrich_resp.status_code, 200)
         self.assertIn("highlights", enrich_resp.json())
+
+    def test_overpass_mirror_fallback_stale_cache_and_iss_refresh_endpoint(self):
+        seen_urls = []
+
+        def fake_get_json(url, *_args, **_kwargs):
+            seen_urls.append(url)
+            if url == discovery._OVERPASS_MIRRORS[0]:
+                raise discovery.DiscoveryUnavailable("504 timeout")
+            return {"elements": []}
+
+        with patch.object(discovery, "_get_json", side_effect=fake_get_json):
+            mapped = discovery._query_overpass("[out:json];out;", discovery._OVERPASS_URL)
+        self.assertEqual(mapped.elements, [])
+        self.assertEqual(seen_urls, list(discovery._OVERPASS_MIRRORS[:2]))
+
+        with TemporaryDirectory() as directory:
+            origin = discovery.Point(51.4779, 0.0)
+            disk_path = discovery._discovery_disk_path(origin, 10_000, 500, 30, 30, frozenset())
+            with patch.dict("os.environ", {"CALLISTO_DISCOVERY_CACHE": directory}):
+                disk_path = discovery._discovery_disk_path(origin, 10_000, 500, 30, 30, frozenset())
+                discovery._disk_cache_write(disk_path, {"candidates": [{"id": "stale-ok"}]})
+                stale_ts = (datetime.now(timezone.utc) - timedelta(days=10)).timestamp()
+                os.utime(disk_path, (stale_ts, stale_ts))
+                with (
+                    patch.object(discovery, "_discovery_cache", {}),
+                    patch.object(discovery, "_map_candidates", side_effect=discovery.DiscoveryUnavailable("all mirrors down")),
+                ):
+                    result = discovery.discover_shortlist(origin, use_cache=True)
+            self.assertEqual(result["candidates"], [{"id": "stale-ok"}])
+
+        with (
+            patch.object(callisto_main, "iss_cache_path", return_value=ELEMENTS),
+            patch.object(callisto_main, "refresh_iss_cache", return_value=True),
+        ):
+            refreshed = self.client.post("/v1/iss/refresh")
+        self.assertEqual(refreshed.status_code, 200)
+        self.assertTrue(refreshed.json()["refreshed"])
+        self.assertEqual(refreshed.json()["iss_status"], "stale")

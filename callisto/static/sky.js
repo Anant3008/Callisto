@@ -16,6 +16,7 @@ const submit = document.querySelector("#submit");
 const status = document.querySelector("#status");
 const list = document.querySelector("#events");
 const issNote = document.querySelector("#iss-note");
+const issRefresh = document.querySelector("#iss-refresh");
 const downloadCard = document.querySelector("#download-card");
 const downloadError = document.querySelector("#download-error");
 const nearbyNote = document.querySelector("#nearby-note");
@@ -80,6 +81,7 @@ form.addEventListener("submit", async (event) => {
   downloadError.hidden = true;
   list.replaceChildren();
   issNote.hidden = true;
+  if (issRefresh) issRefresh.hidden = true;
   nearbyNote.hidden = true;
   document.querySelector("#planet-highlights").hidden = true;
 
@@ -304,6 +306,25 @@ function render(result, label, location) {
   issNote.textContent = result.iss_status === "stale"
     ? "We don’t have a fresh space station forecast for this night."
     : "We couldn’t check the space station forecast.";
+  if (issRefresh) {
+    issRefresh.hidden = issNote.hidden;
+    issRefresh.onclick = issNote.hidden ? null : async () => {
+      issRefresh.disabled = true;
+      try {
+        const res = await fetch("/v1/iss/refresh", { method: "POST" });
+        const payload = res.ok ? await res.json() : null;
+        if (payload?.iss_status === "ready") {
+          form.requestSubmit();
+        } else {
+          issNote.textContent = "CelesTrak is unreachable right now. Try refreshing again shortly.";
+        }
+      } catch {
+        issNote.textContent = "Could not refresh the space station forecast right now.";
+      } finally {
+        issRefresh.disabled = false;
+      }
+    };
+  }
 }
 
 function renderPlanetStory(container, story) {

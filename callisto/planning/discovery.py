@@ -15,7 +15,7 @@ from time import monotonic, sleep
 from typing import Literal
 from urllib.error import HTTPError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from urllib.request import Request, build_opener
 
 import httpx2
 from pydantic import AwareDatetime, BaseModel, Field, TypeAdapter, ValidationError
@@ -25,11 +25,18 @@ from callisto.agents.site_evidence import (
 )
 from callisto.astronomy.orbit import Observer
 from callisto.planning.site_scoring import ScoringPoint, apply_evidence, score_candidates
+from callisto.providers.celestrak import ResilientHTTPSHandler
 from callisto.providers.groq_tavily_evidence import DEFAULT_MODEL as GROQ_MODEL, GroqTavilyEvidence
 from callisto.providers.ollama_evidence import DEFAULT_MODEL as OLLAMA_MODEL, OllamaEvidence
 from callisto.providers.openai_evidence import DEFAULT_MODEL as OPENAI_MODEL, OpenAIEvidence
 
 _OVERPASS_URL = "https://maps.mail.ru/osm/tools/overpass/api/interpreter"
+_OVERPASS_MIRRORS = (
+    _OVERPASS_URL,
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+)
+_HTTP_OPENER = build_opener(ResilientHTTPSHandler())
 _ROUTER_URL = "https://routing.openstreetmap.de"
 _ATTRIBUTION = "© OpenStreetMap contributors (https://www.openstreetmap.org/copyright)"
 _USER_AGENT = "Callisto/0.1 (developer discovery preview)"
@@ -51,6 +58,7 @@ _AGENT_PROVIDERS = {
 }
 _DISCOVERY_CACHE_SECONDS = 3600
 _DISCOVERY_DISK_TTL = timedelta(days=7)
+_DISCOVERY_STALE_TTL = timedelta(days=30)
 _EVIDENCE_DISK_TTL = timedelta(hours=12)
 _DISCOVERY_CACHE_LIMIT = 64
 _discovery_cache: dict[tuple, tuple[float, dict]] = {}
@@ -208,7 +216,7 @@ def _get_json(
     request = Request(f"{url}?{urlencode(parameters)}", headers={"User-Agent": _USER_AGENT})
     try:
         try:
-            response = urlopen(request, timeout=timeout)
+            response = _HTTP_OPENER.open(request, timeout=timeout)
         except HTTPError as exc:
             if not allow_bad_request or exc.code != 400:
                 exc.close()
@@ -226,22 +234,37 @@ def _get_json(
         raise DiscoveryUnavailable(str(exc)) from exc
 
 
+def _query_overpass(query: str, overpass_url: str) -> MapResponse:
+    mirrors = _OVERPASS_MIRRORS if overpass_url == _OVERPASS_URL else (overpass_url,)
+    last_error: DiscoveryUnavailable | None = None
+    for mirror in mirrors:
+        try:
+            mapped = MapResponse.model_validate(_get_json(mirror, {"data": query}, timeout=15))
+        except DiscoveryUnavailable as exc:
+            last_error = exc
+            continue
+        except ValidationError as exc:
+            last_error = DiscoveryUnavailable("Invalid Overpass response")
+            continue
+        if mapped.remark:
+            last_error = DiscoveryUnavailable(f"Incomplete Overpass response: {mapped.remark}")
+            continue
+        return mapped
+    assert last_error is not None
+    raise last_error
+
+
 def _map_candidates(
     origin: Point, radius_meters: int, overpass_url: str, excluded_entrances: frozenset[int] = frozenset(),
 ) -> list[Candidate]:
     around = f"around:{radius_meters},{origin.latitude},{origin.longitude}"
     query = (
-        '[out:json][timeout:18];'
+        '[out:json][timeout:12];'
         f'way["leisure"="park"]["name"]({around})->.parks;'
         '(.parks;node(w.parks)["entrance"];node(w.parks)["barrier"="gate"];'
         f'node["tourism"="viewpoint"]({around}););out body;'
     )
-    try:
-        mapped = MapResponse.model_validate(_get_json(overpass_url, {"data": query}, timeout=25))
-    except ValidationError as exc:
-        raise DiscoveryUnavailable("Invalid Overpass response") from exc
-    if mapped.remark:
-        raise DiscoveryUnavailable(f"Incomplete Overpass response: {mapped.remark}")
+    mapped = _query_overpass(query, overpass_url)
 
     points = {}
     for element in mapped.elements:
@@ -418,7 +441,14 @@ def discover_shortlist(
                     _discovery_cache[cache_key] = (monotonic() + _DISCOVERY_CACHE_SECONDS, cached)
                 return cached
 
-    candidates = _map_candidates(origin, radius_meters, overpass_url, excluded_entrances)
+    try:
+        candidates = _map_candidates(origin, radius_meters, overpass_url, excluded_entrances)
+    except DiscoveryUnavailable:
+        if disk_path is not None:
+            stale = _disk_cache_read(disk_path, _DISCOVERY_STALE_TTL)
+            if stale is not None:
+                return stale
+        raise
     shortlist, cell_count = _shortlist(candidates, origin, cell_meters, radius_meters)
     router = Router()
     previews = [

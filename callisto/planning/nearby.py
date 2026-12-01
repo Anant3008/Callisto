@@ -173,7 +173,7 @@ def plan_nearby(selection: NearbyRequest) -> NearbyResponse:
                 Point(selection.latitude, selection.longitude), use_cache=True,
             )
         except DiscoveryUnavailable:
-            return NearbyResponse(status="no_coverage")
+            return NearbyResponse(status="no_coverage", source="discovery")
 
     now = utc_now()
     anchor = selection.pass_start.astimezone(timezone.utc)
@@ -310,12 +310,16 @@ def _compare_discovered_sites(
     from callisto.planning.discovery import run_site_evidence
     from callisto.planning.site_scoring import BatchScore, ScoredSite, ScoringPoint, apply_evidence
 
-    home_complete = [event for event in home_events if event.observability.data_status == "complete"]
+    home_complete = [
+        event for event in home_events
+        if event.observability.score is not None and event.observability.transparency_factor is not None
+    ]
     if not home_complete:
         return NearbyResponse(
             status="insufficient_data", source="discovery", home_event=next(iter(home_events), None),
         )
     baseline = max(home_complete, key=lambda event: event.observability.score)
+    require_skyglow = baseline.observability.skyglow_factor is not None
 
     options = []
     uncertain = False
@@ -330,10 +334,11 @@ def _compare_discovered_sites(
             continue
         ready = now + timedelta(seconds=travel_seconds) + setup
         for event in _iss_options(satellite, observer, max(start, ready), end, ephemeris):
-            if event.observability.data_status != "complete":
+            obs = event.observability
+            if obs.score is None or obs.transparency_factor is None or (require_skyglow and obs.skyglow_factor is None):
                 uncertain = True
                 continue
-            gain = event.observability.score - baseline.observability.score
+            gain = obs.score - baseline.observability.score
             if gain > _MIN_GAIN and event.observability.poor_viewing_reason is None:
                 previews_by_id[preview["id"]] = preview
                 options.append((gain, travel_seconds, preview, distance, event))

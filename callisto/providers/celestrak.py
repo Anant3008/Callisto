@@ -1,8 +1,9 @@
 import csv
 import gzip
+import socket
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
-from http.client import HTTPException
+from http.client import HTTPException, HTTPSConnection
 from io import StringIO
 from math import isfinite
 from urllib import request
@@ -51,7 +52,52 @@ class _RejectRedirects(request.HTTPRedirectHandler):
         return None
 
 
-_OPENER = request.build_opener(_RejectRedirects())
+def _connect_with_family_fallback(
+    address: tuple[str, int], timeout: float | None, source_address: tuple[str, int] | None = None,
+) -> socket.socket:
+    host, port = address
+    infos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+    if not infos:
+        raise OSError("getaddrinfo returns an empty list")
+    # Try IPv4 first when multiple address families exist to avoid blackholed IPv6 hangs.
+    ordered = sorted(infos, key=lambda info: 0 if info[0] == socket.AF_INET else 1)
+    last_error: OSError | None = None
+    for index, (family, socktype, proto, _, sockaddr) in enumerate(ordered):
+        sock: socket.socket | None = None
+        try:
+            sock = socket.socket(family, socktype, proto)
+            if timeout is not None:
+                per_attempt = min(timeout, 3.0) if index < len(ordered) - 1 else timeout
+                sock.settimeout(per_attempt)
+            if source_address is not None:
+                sock.bind(source_address)
+            sock.connect(sockaddr)
+            sock.settimeout(timeout)
+            return sock
+        except OSError as exc:
+            last_error = exc
+            if sock is not None:
+                sock.close()
+    assert last_error is not None
+    raise last_error
+
+
+class _ResilientHTTPSConnection(HTTPSConnection):
+    def connect(self) -> None:
+        timeout = None if self.timeout is socket._GLOBAL_DEFAULT_TIMEOUT else self.timeout
+        sock = _connect_with_family_fallback((self.host, self.port), timeout, self.source_address)
+        if self._tunnel_host:
+            self.sock = sock
+            self._tunnel()
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+class ResilientHTTPSHandler(request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_ResilientHTTPSConnection, req, context=self._context)
+
+
+_OPENER = request.build_opener(ResilientHTTPSHandler(), _RejectRedirects())
 
 
 def download_iss_csv() -> bytes:

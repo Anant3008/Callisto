@@ -31,7 +31,7 @@ from callisto.conditions.weather import (
 from callisto.planning.highlights import PlanetHighlight, PlanetStory, find_highlights
 from callisto.planning.venus_timing import VenusTimingComparison, compare_venus_twilight_times
 from callisto.providers.celestrak import OrbitalDataError, parse_iss_csv
-from callisto.providers.iss_cache import iss_cache_path, iss_valid_interval
+from callisto.providers.iss_cache import iss_cache_path, iss_valid_interval, schedule_iss_refresh
 from callisto.providers.open_meteo import ForecastUnavailableError, fetch_cloud_forecast
 from callisto.providers.skyglow import artificial_skyglow
 
@@ -137,15 +137,19 @@ def forecast_tonight(selection: TonightRequest) -> TonightResponse:
             windows.extend(("Venus", window) for window in venus_visibility_windows(
                 observer, start, end, ephemeris,
             ))
+        cache_file = iss_cache_path()
         try:
-            satellite = parse_iss_csv(iss_cache_path().read_bytes())
+            satellite = parse_iss_csv(cache_file.read_bytes())
         except (OrbitalDataError, OSError):
-            pass
+            if "fixtures" not in cache_file.parts and "tests" not in cache_file.parts:
+                schedule_iss_refresh(cache_file)
         else:
             iss_epoch = satellite.epoch.utc_datetime()
             valid_interval = iss_valid_interval(iss_epoch, now, start, end)
             if valid_interval is None:
                 iss_status = "stale"
+                if "fixtures" not in cache_file.parts and "tests" not in cache_file.parts:
+                    schedule_iss_refresh(cache_file)
             else:
                 try:
                     passes = satellite_windows(satellite, observer, *valid_interval, ephemeris)

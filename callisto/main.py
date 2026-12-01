@@ -1,3 +1,4 @@
+from datetime import timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -12,6 +13,8 @@ from callisto.planning.discovery import DiscoveryUnavailable, Point, discover_an
 from callisto.planning.nearby import NearbyRequest, NearbyResponse, mark_nearby_availability, plan_nearby
 from callisto.planning.planet_history import match_stories
 from callisto.planning.tonight import TonightRequest, TonightResponse, forecast_tonight
+from callisto.providers.celestrak import OrbitalDataError, OrbitalDataUnavailableError, parse_iss_csv
+from callisto.providers.iss_cache import iss_cache_path, iss_valid_interval, refresh_iss_cache
 
 _STATIC = Path(__file__).with_name("static")
 
@@ -44,6 +47,28 @@ def tonight(selection: TonightRequest, response: Response) -> TonightResponse:
     if selection.include_highlights:
         forecast.planet_stories = match_stories(selection, forecast)
     return forecast
+
+
+@app.post("/v1/iss/refresh")
+def refresh_iss(response: Response) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    path = iss_cache_path()
+    try:
+        refreshed = refresh_iss_cache(path)
+    except (OrbitalDataError, OrbitalDataUnavailableError, OSError):
+        refreshed = False
+    iss_status: Literal["ready", "stale", "unavailable"] = "unavailable"
+    try:
+        satellite = parse_iss_csv(path.read_bytes())
+    except (OrbitalDataError, OSError):
+        pass
+    else:
+        from callisto.planning.tonight import utc_now
+
+        now = utc_now()
+        interval = iss_valid_interval(satellite.epoch.utc_datetime(), now, now, now + timedelta(days=1))
+        iss_status = "stale" if interval is None else "ready"
+    return {"refreshed": refreshed, "iss_status": iss_status}
 
 
 @app.post("/v1/highlights/enrich")

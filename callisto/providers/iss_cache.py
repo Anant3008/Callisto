@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 from os import environ
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from threading import Thread
 
 from filelock import FileLock, Timeout
 
@@ -91,6 +92,30 @@ def _refresh_locked(path: Path) -> bool:
             temporary.replace(path)
         finally:
             temporary.unlink(missing_ok=True)
+    return True
+
+
+def _refresh_background(path: Path) -> None:
+    try:
+        refresh_iss_cache(path)
+    except (OrbitalDataError, OrbitalDataUnavailableError, OSError):
+        pass
+
+
+def schedule_iss_refresh(path: Path | None = None) -> bool:
+    """Trigger a non-blocking ISS snapshot refresh guarded by the cache lock and cooldown."""
+    target = path or iss_cache_path()
+    attempt = target.with_name(f"{target.name}.checked")
+    now = datetime.now(timezone.utc)
+    for source in (attempt, target):
+        try:
+            fetched_at = datetime.fromtimestamp(source.stat().st_mtime, timezone.utc)
+        except FileNotFoundError:
+            continue
+        if now - fetched_at < _REFRESH_INTERVAL:
+            return False
+        break
+    Thread(target=_refresh_background, args=(target,), daemon=True).start()
     return True
 
 

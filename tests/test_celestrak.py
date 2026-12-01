@@ -1,4 +1,5 @@
 import gzip
+import socket
 import unittest
 from datetime import datetime, timedelta, timezone
 from importlib.resources import files
@@ -119,3 +120,38 @@ class CelesTrakTests(unittest.TestCase):
                     with self.assertRaises(celestrak.OrbitalDataError):
                         celestrak.fetch_iss()
                 self.assertTrue(body.closed)
+
+    def test_connect_with_family_fallback_prefers_ipv4_and_falls_back(self):
+        infos = [
+            (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", 443, 0, 0)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443)),
+        ]
+        attempts = []
+
+        class FakeSocket:
+            def __init__(self, family, *_):
+                self.family = family
+                self.timeouts = []
+
+            def settimeout(self, value):
+                self.timeouts.append(value)
+
+            def connect(self, sockaddr):
+                attempts.append((self.family, sockaddr))
+                if self.family == socket.AF_INET:
+                    raise TimeoutError("v4 timed out")
+
+            def close(self):
+                pass
+
+        with (
+            patch.object(celestrak.socket, "getaddrinfo", return_value=infos),
+            patch.object(celestrak.socket, "socket", side_effect=lambda f, t, p: FakeSocket(f, t, p)),
+        ):
+            sock = celestrak._connect_with_family_fallback(("celestrak.org", 443), 10.0)
+
+        self.assertEqual(attempts, [
+            (socket.AF_INET, ("127.0.0.1", 443)),
+            (socket.AF_INET6, ("::1", 443, 0, 0)),
+        ])
+        self.assertEqual(sock.timeouts[-1], 10.0)
