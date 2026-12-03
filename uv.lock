@@ -46,6 +46,15 @@ wheels = [
 ]
 
 [[package]]
+name = "astronomy-engine"
+version = "2.1.19"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/fb/b4/612567031e5545377eeafa430cc94a226ba5f5704708caedaa0d1bcd6548/astronomy-engine-2.1.19.tar.gz", hash = "sha256:95b797b87b659adc0602a6a205143ce5a10451664e80650bb7cd8ba3c8f1f02b", size = 231990, upload-time = "2023-12-14T18:17:19.908Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/67/87/47c093c8ac29ee737de6d6a8957ff9e2dc3a36427b392fdca2d1b05bdab0/astronomy_engine-2.1.19-py3-none-any.whl", hash = "sha256:232ba7dd2bbf42225c48be6721b676e8c6c079dbd4588d2781dfa68adcb6f67f", size = 155449, upload-time = "2023-12-14T18:17:16.844Z" },
+]
+
+[[package]]
 name = "attrs"
 version = "26.1.0"
 source = { registry = "https://pypi.org/simple" }
@@ -59,6 +68,7 @@ name = "callisto"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
+    { name = "astronomy-engine" },
     { name = "fastapi" },
     { name = "filelock" },
     { name = "httpx2" },
@@ -75,6 +85,7 @@ skyglow = [
 
 [package.metadata]
 requires-dist = [
+    { name = "astronomy-engine", specifier = "==2.1.19" },
     { name = "fastapi" },
     { name = "filelock", specifier = ">=4.3.2" },
     { name = "httpx2" },

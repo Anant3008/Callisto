@@ -16,12 +16,18 @@ from callisto.conditions.scoring import Observability
 from callisto.conditions.weather import CloudHour
 from callisto.main import app
 from callisto.planning import discovery, highlights as planet_highlights, nearby, planet_history, site_scoring, tonight
+from callisto.planning.eclipses import local_eclipses, worldwide_eclipses
 from callisto.planning.highlights import HighlightSource, find_highlights, viewing_score
 from callisto.planning.tonight import TonightRequest, TonightResponse, ViewingEvent
 
 VENUS_DATE = datetime(2023, 6, 4, 20, 30, tzinfo=timezone.utc)
 PADUA_DATE = datetime(2026, 1, 15, 20, 0, tzinfo=timezone.utc)
 ISS_DATE = datetime(2014, 1, 23, 11, 18, 22, tzinfo=timezone.utc)
+GEMINIDS_PREVIEW_DATE = datetime(2026, 12, 2, tzinfo=timezone.utc)
+FEBRUARY_ECLIPSE_START = datetime(2027, 2, 20, 21, 12, tzinfo=timezone.utc)
+FEBRUARY_ECLIPSE_PEAK = datetime(2027, 2, 20, 23, 13, tzinfo=timezone.utc)
+AUGUST_ECLIPSE_PREVIEW = datetime(2027, 8, 1, tzinfo=timezone.utc)
+NASA_TIMING_TOLERANCE = timedelta(minutes=2)
 ELEMENTS = Path(__file__).parent / "fixtures" / "celestrak_iss.csv"
 CLEAR_VISIBILITY_M = 30_000
 CLEAR_SKYGLOW = 0.3
@@ -135,13 +141,46 @@ class HighlightsAndHistoryTests(unittest.TestCase):
                 custom_stories = planet_history.match_stories(request, response)
         self.assertEqual(custom_stories[0].place, "Closer Observatory")
 
+    def test_lunar_eclipse_window_is_clipped_by_local_moonrise(self):
+        with closing(tonight.open_ephemeris()) as ephemeris:
+            london, new_york, sydney = (
+                next(e for e in local_eclipses(FEBRUARY_ECLIPSE_START, site, ephemeris) if e.kind == "lunar")
+                for site in (Observer(51.48, 0), Observer(40.71, -74), Observer(-33.87, 151.21))
+            )
+        self.assertLess(abs(london.maximum - FEBRUARY_ECLIPSE_PEAK), NASA_TIMING_TOLERANCE)
+        self.assertLess(abs(london.window_start - FEBRUARY_ECLIPSE_START), NASA_TIMING_TOLERANCE)
+        self.assertLess(london.window_start, new_york.window_start)
+        self.assertLess(new_york.window_start, new_york.maximum)
+        self.assertEqual(new_york.window_end, london.window_end)
+        self.assertEqual(sydney.local_status, "not_visible")
+        self.assertIsNone(sydney.window_start)
+
+    def test_solar_eclipse_reports_total_partial_or_not_visible_by_location(self):
+        with closing(tonight.open_ephemeris()) as ephemeris:
+            luxor, london, sydney = (
+                next(e for e in local_eclipses(AUGUST_ECLIPSE_PREVIEW, site, ephemeris) if e.kind == "solar")
+                for site in (Observer(25.7, 32.6), Observer(51.48, 0), Observer(-33.87, 151.21))
+            )
+        self.assertEqual((luxor.local_status, luxor.local_phase, luxor.obscuration), ("visible", "total", 1))
+        self.assertEqual((london.local_status, london.local_phase), ("visible", "partial"))
+        self.assertEqual(sydney.local_status, "not_visible")
+        predicted = worldwide_eclipses(datetime(2028, 1, 1, tzinfo=timezone.utc))
+        self.assertIn(date(2028, 1, 26), [e.maximum.date() for e in predicted if e.kind == "solar"])
+
     def test_web_routes_serve_landing_forecast_and_discovery_endpoint(self):
         landing = self.client.get("/")
         forecast = self.client.get("/forecast")
         self.assertEqual(landing.status_code, 200)
         self.assertEqual(forecast.status_code, 200)
         self.assertIn("Plan tonight’s sky", landing.text)
-        self.assertIn("Your sky forecast", forecast.text)
+        self.assertIn("Worldwide sky events", forecast.text)
+        self.assertIn("Use my location", forecast.text)
+        with patch.object(callisto_main, "utc_now", return_value=GEMINIDS_PREVIEW_DATE):
+            worldwide = self.client.get("/v1/sky-events")
+        self.assertEqual(worldwide.status_code, 200)
+        self.assertEqual(worldwide.json()[0]["name"], "Geminids")
+        self.assertIsNone(worldwide.json()[0]["window_start"])
+        self.assertEqual([event["kind"] for event in worldwide.json() if "kind" in event], ["solar", "lunar"])
 
         mock_discovery = {
             "attribution": "OSM",

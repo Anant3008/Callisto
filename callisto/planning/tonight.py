@@ -28,7 +28,9 @@ from callisto.conditions.scoring import Observability, lunar_glare, score_window
 from callisto.conditions.weather import (
     CloudHour, ForecastDataError, choose_cloud_segment, cloud_factor, scored_interval, surface_visibility,
 )
+from callisto.planning.eclipses import EclipseEvent, local_eclipses
 from callisto.planning.highlights import PlanetHighlight, PlanetStory, find_highlights
+from callisto.planning.meteor_showers import MeteorShowerEvent, meteor_showers
 from callisto.planning.venus_timing import VenusTimingComparison, compare_venus_twilight_times
 from callisto.providers.celestrak import OrbitalDataError, parse_iss_csv
 from callisto.providers.iss_cache import iss_cache_path, iss_valid_interval, schedule_iss_refresh
@@ -95,6 +97,8 @@ class TonightResponse(BaseModel):
     nearby_available: bool = False
     highlights: list[PlanetHighlight] | None = None
     planet_stories: list[PlanetStory] = Field(default_factory=list)
+    meteor_showers: list[MeteorShowerEvent] = Field(default_factory=list)
+    eclipses: list[EclipseEvent] = Field(default_factory=list)
 
 
 def utc_now() -> datetime:
@@ -163,13 +167,25 @@ def forecast_tonight(selection: TonightRequest) -> TonightResponse:
             (target, window) for target, window in windows
             if window.end - window.start >= _MIN_VIEWING_DURATION.get(target, _PLANET_VIEWING_DURATION)
         ]
+        showers = meteor_showers(observing_date, start, end, observer, ephemeris) if selection.include_highlights else []
+        eclipses = local_eclipses(now, observer, ephemeris) if selection.include_highlights else []
+        current_eclipses = [
+            eclipse for eclipse in eclipses
+            if eclipse.window_start is not None and eclipse.window_end is not None
+            and start <= eclipse.window_start and eclipse.window_end <= end
+        ]
+        weather_windows = [(window.start, window.end) for _, window in windows]
+        weather_windows.extend(
+            (special.window_start, special.window_end) for special in [*showers, *current_eclipses]
+            if special.window_start is not None and special.window_end is not None
+        )
         forecast = None
-        if windows:
+        if weather_windows:
             try:
                 forecast = fetch_cloud_forecast(
                     observer,
-                    min(window.start for _, window in windows),
-                    max(window.end for _, window in windows),
+                    min(window_start for window_start, _ in weather_windows),
+                    max(window_end for _, window_end in weather_windows),
                 )
             except (ForecastDataError, ForecastUnavailableError):
                 pass
@@ -185,10 +201,14 @@ def forecast_tonight(selection: TonightRequest) -> TonightResponse:
                 [(target, window) for target, window in windows if target != "ISS"],
                 observer, ephemeris, forecast, skyglow,
             )
+        for special in [*showers, *current_eclipses]:
+            if special.window_start is not None and special.window_end is not None:
+                special.cloud_factor = cloud_factor(special.window_start, special.window_end, forecast or [])
     events.sort(key=_event_rank)
     return TonightResponse(
         observing_date=observing_date, timezone=selection.timezone,
-        iss_status=iss_status, iss_epoch=iss_epoch, events=events, highlights=highlights,
+        iss_status=iss_status, iss_epoch=iss_epoch, events=events, highlights=highlights, meteor_showers=showers,
+        eclipses=eclipses,
     )
 
 

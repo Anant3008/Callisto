@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <meta name="description" content="Plan a naked-eye look at bright planets or the International Space Station.">
+  <meta name="description" content="Explore worldwide eclipses and meteor showers, and get a local night-sky forecast.">
   <meta name="theme-color" content="#070B1A">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Callisto — Your night sky forecast">
-  <meta property="og:description" content="Find the planets and passes you can see from where you stand.">
+  <meta property="og:description" content="Explore upcoming sky events and find out what you can see from your location.">
   <title>Callisto · Tonight’s sky</title>
   <link rel="stylesheet" href="/static/field.css">
   <link rel="stylesheet" href="/static/sky.css">
@@ -19,32 +19,25 @@
   <header class="masthead">
     <nav class="shell nav" aria-label="Main navigation">
       <a class="brand" href="/" aria-label="Callisto home"><span class="brand-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5"/><ellipse cx="12" cy="12" rx="10" ry="3.8" transform="rotate(-37 12 12)"/></svg></span>Callisto</a>
-      <div class="nav-links"><a href="/#features">How it works</a><a href="/forecast" aria-current="page">Sky forecast</a></div>
+      <button type="button" id="locate" aria-controls="local-forecast"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/></svg> Use my location</button>
     </nav>
   </header>
   <main id="main" class="shell forecast-shell">
+    <p id="location-help" role="status" hidden></p>
     <section class="hero" aria-labelledby="headline">
       <div class="hero-content">
-        <h1 id="headline">What can I see tonight?</h1>
-        <p>Find out what’s worth a look, when to step outside, and which way to face.</p>
+        <h1 id="headline">Look up.</h1>
+        <p>Eclipses, meteor showers, and the best things to see from where you stand.</p>
       </div>
+    </section>
+    <section class="forecast" aria-labelledby="world-title">
+      <h2 id="world-title">Worldwide sky events</h2>
+      <p id="world-status" role="status">Loading the sky calendar…</p>
+      <div id="world-cards" class="highlight-cards"></div>
+    </section>
+    <details class="manual-location">
+      <summary>Enter coordinates manually</summary>
         <form class="glass" id="location-form">
-          <label for="site">Observing location</label>
-          <div class="location-row">
-            <select id="site" name="site">
-              <option value="greenwich">Greenwich, United Kingdom</option>
-              <option value="greenwich-station">Greenwich station, London</option>
-              <option value="delhi">New Delhi, India</option>
-              <option value="singapore">Singapore</option>
-              <option value="sydney">Sydney, Australia</option>
-              <option value="new-york">New York, United States</option>
-              <option value="padua">Padua, Italy</option>
-              <option value="custom">Enter coordinates</option>
-            </select>
-            <button type="submit" id="submit">Show tonight</button>
-          </div>
-          <button type="button" id="locate" class="secondary" hidden>Use my location</button>
-          <p id="location-help" role="status" hidden></p>
           <div class="night-option">
             <label for="night">Observing night</label>
             <select id="night" name="night">
@@ -53,30 +46,38 @@
               <option value="previous">Previous night</option>
             </select>
           </div>
-          <fieldset id="coordinates" hidden disabled>
+          <fieldset id="coordinates">
             <legend>Custom location</legend>
             <label>Latitude <input name="latitude" type="number" min="-90" max="90" step="any" required></label>
             <label>Longitude <input name="longitude" type="number" min="-180" max="180" step="any" required></label>
             <label>Time zone <input name="timezone" maxlength="100" placeholder="Europe/London" required></label>
           </fieldset>
+          <button type="submit" id="submit">Show local sky</button>
         </form>
-    </section>
-    <section class="forecast" aria-labelledby="forecast-title">
-      <h2 id="forecast-title">Your sky forecast</h2>
-      <p id="status" role="status">Choose an observing location to see its forecast.</p>
+    </details>
+    <section id="local-forecast" class="forecast" aria-labelledby="forecast-title" hidden>
+      <h2 id="forecast-title" tabindex="-1">Your local sky</h2>
+      <p id="status" role="status"></p>
+      <ul id="events" class="event-list" aria-label="Top viewing picks"></ul>
+      <details id="more-events" hidden>
+        <summary>More things to see</summary>
+        <ul id="more-event-list" class="event-list"></ul>
+      </details>
+      <section id="special-events" class="planet-highlights" aria-labelledby="special-events-title" hidden>
+        <h3 id="special-events-title">Special sky events</h3>
+        <div id="special-event-cards" class="highlight-cards"></div>
+      </section>
       <section id="planet-highlights" class="planet-highlights" aria-labelledby="highlights-title" hidden>
         <h3 id="highlights-title">Planet highlights</h3>
-        <div id="highlight-cards"></div>
+        <div id="highlight-cards" class="highlight-cards"></div>
       </section>
-      <ul id="events" class="event-list"></ul>
-      <p id="nearby-note" class="source-note" hidden></p>
       <button type="button" id="download-card" class="secondary" hidden>Download sky card</button>
       <p id="download-error" role="status" hidden></p>
       <p id="iss-note" class="source-note" hidden></p>
-      <button type="button" id="iss-refresh" class="secondary" hidden>Refresh ISS forecast</button>
+      <button type="button" id="iss-refresh" class="secondary" hidden>Retry space station forecast</button>
     </section>
   </main>
-  <footer class="app-footer"><div class="shell"><span>© 2026 Callisto</span><a href="/#privacy">Privacy</a><a href="/#terms">Terms</a><a href="https://github.com/Anant3008/Callisto/issues">Contact</a></div></footer>
+  <footer class="app-footer"><div class="shell"><span>© 2026 Callisto</span><a href="https://open-meteo.com/">Weather by Open-Meteo</a><a href="/#privacy">Privacy</a><a href="/#terms">Terms</a><a href="https://github.com/Anant3008/Callisto/issues">Contact</a></div></footer>
   <template id="event-template">
     <li class="event">
       <div>
@@ -89,21 +90,11 @@
         <p class="look-time"></p>
         <p class="direction"></p>
       </div>
-      <div class="why-score" hidden>
-        <p class="why-score-summary"></p>
-        <div class="cloud-strip" aria-label="Hourly cloud cover"></div>
-      </div>
       <details>
-        <summary>Forecast details</summary>
+        <summary>Viewing window</summary>
         <p class="exact-look-time"></p>
         <p class="window"></p>
         <p class="conditions"></p>
-        <p class="photometry" hidden></p>
-        <p class="twilight-reference" hidden></p>
-        <p class="venus-timing" hidden></p>
-        <p class="detection" hidden></p>
-        <p class="score"></p>
-        <p class="score-factors"></p>
       </details>
       <div class="nearby" hidden>
         <button type="button" class="nearby-button secondary" hidden>Compare nearby sites</button>

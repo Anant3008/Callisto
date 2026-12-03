@@ -1,0 +1,26 @@
+name: Container verification
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and smoke-test Callisto
+        run: |
+          docker build -t callisto:ci .
+          docker run -d --name callisto-ci --memory 512m --cpus 0.5 -e PORT=8081 -p 127.0.0.1:8081:8081 callisto:ci
+          origin=http://127.0.0.1:8081
+          curl -fsS --retry 12 --retry-all-errors --retry-delay 1 "$origin/healthz"
+          curl -fsS "$origin/" >/dev/null
+          curl -fsS "$origin/forecast" >/dev/null
+          curl -fsS "$origin/static/sky.js" >/dev/null
+          docker exec callisto-ci python -c 'from zoneinfo import ZoneInfo; from callisto.planning.tonight import open_ephemeris; ZoneInfo("Asia/Kolkata"); open_ephemeris().close()'
+      - name: Show service logs
+        if: failure()
+        run: docker logs callisto-ci

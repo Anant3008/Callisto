@@ -1,0 +1,7 @@
+services:
+  - type: web
+    name: callisto
+    runtime: docker
+    plan: free
+    healthCheckPath: /healthz
+    autoDeployTrigger: checksPass

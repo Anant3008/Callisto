@@ -24,7 +24,6 @@ function setupRender(fetch) {
   querySelector("#coordinates").elements = { timezone: {} };
   for (const selector of ["#location-form", "#site"]) querySelector(selector).addEventListener = () => {};
   querySelector("#event-template").content = { cloneNode: () => ({ querySelector }) };
-  querySelector("#events").append = () => {};
   const drawn = [];
   const anchor = { click() { this.clicked = true; } };
   const canvas = {
@@ -34,6 +33,7 @@ function setupRender(fetch) {
   const context = vm.createContext({
     fetch,
     document: {
+      addEventListener() {},
       querySelector,
       createElement: (tag) => {
         if (tag === "canvas") return canvas;
@@ -66,22 +66,54 @@ test("London's repeated local hour has distinct offsets on the event card", () =
   assert.ok(querySelector(".exact-look-time").textContent.includes(end));
 });
 
+test("meteor showers distinguish local windows from upcoming calendar peaks", () => {
+  const { render, querySelector } = setupRender();
+  const forecast = { timezone: "Europe/London", observing_date: "2026-12-13", iss_status: "ready", events: [] };
+  const source_url = "https://www.imo.net/calendar/";
+  render({ ...forecast, meteor_showers: [
+    { name: "Geminids", peak_night: "2026-12-13", source_url, cloud_factor: 0,
+      window_start: "2026-12-13T22:00:00Z", window_end: "2026-12-14T04:00:00Z" },
+    { name: "Quadrantids", peak_night: "2027-01-03", source_url },
+  ] }, "Greenwich");
+  const [tonight, upcoming] = querySelector("#special-event-cards").children;
+  assert.match(tonight.children[2].textContent, /Local dark-sky window.*Clouds may make meteors harder to see/);
+  assert.match(upcoming.children[2].textContent, /Upcoming peak/);
+  assert.equal(upcoming.children[3].href, source_url);
+  render(forecast, "Greenwich");
+  assert.equal(querySelector("#special-events").hidden, true);
+  assert.equal(querySelector("#special-event-cards").children.length, 0);
+});
+
+test("lunar eclipse cards report local visibility and omit a peak below the horizon", () => {
+  const { render, querySelector } = setupRender();
+  render({
+    timezone: "Europe/London", observing_date: "2027-02-20", iss_status: "ready", events: [],
+    eclipses: [{ name: "Penumbral lunar eclipse", kind: "lunar",
+      local_status: "visible", local_phase: "penumbral",
+      maximum: "2027-02-20T23:13:00Z", window_start: "2027-02-20T23:30:00Z",
+      window_end: "2027-02-21T01:13:00Z", cloud_factor: null,
+      source_url: "https://eclipse.gsfc.nasa.gov/OH/OH2027.html" },
+    { name: "Annular solar eclipse", kind: "solar", local_status: "not_visible",
+      maximum: "2027-02-06T16:00:00Z", source_url: "https://eclipse.gsfc.nasa.gov/solar.html" }],
+  }, "Custom location");
+  const [card, hiddenEclipse] = querySelector("#special-event-cards").children;
+  assert.match(card.children[1].textContent, /Visible from your location/);
+  assert.match(card.children[2].textContent, /Cloud conditions aren’t included/);
+  assert.doesNotMatch(card.children[2].textContent, /Maximum at/);
+  assert.match(hiddenEclipse.children[1].textContent, /Not visible from your location/);
+});
+
 test("the card distinguishes a zero viewing score from missing cloud data", () => {
   const { render, querySelector } = setupRender();
   const instant = "2026-10-25T00:30:00Z";
-  for (const [score, expected] of [[0, /0\/100/], [null, /incomplete cloud data/i]]) {
+  for (const [score, expected] of [[0, /Probably skip it/], [null, /Check the sky first/]]) {
     render({
       timezone: "Europe/London", observing_date: "2026-10-24", iss_status: "ready",
       events: [{ target: "Venus", window_start: instant, window_end: instant, look_time: instant,
         azimuth_deg: 0, elevation_deg: 30, look_cloud_factor: score, cloud_factor: score,
         observability: { score, interval_cloud_factor: score, elevation_factor: 0.5, moonlight_penalty: 0, moon_separation_deg: 90 } }],
     }, "Greenwich");
-    assert.match(querySelector(".score").textContent, expected);
-    assert.equal(querySelector(".score-factors").hidden, score === null);
-    if (score !== null) {
-      assert.match(querySelector(".score-factors").textContent, /90° away/);
-      assert.match(querySelector(".score-factors").textContent, /recommended-interval cloud factor of 0%/);
-    }
+    assert.match(querySelector(".verdict").textContent, expected);
   }
 });
 
@@ -96,6 +128,8 @@ test("the share card includes the top three windows and their evidence status", 
   }));
   const result = { timezone: "Europe/London", observing_date: "2026-10-24", iss_status: "ready", events };
   render(result, "Custom location");
+  assert.equal(querySelector("#events").children.length, 3);
+  assert.equal(querySelector("#more-event-list").children.length, 2);
   const button = querySelector("#download-card");
   assert.equal(button.hidden, false);
   button.onclick();
@@ -105,7 +139,7 @@ test("the share card includes the top three windows and their evidence status", 
   assert.equal(anchor.download, "callisto-2026-10-24.png");
   assert.ok(anchor.clicked);
   render({ ...result, events: [events[0]] }, "Custom location");
-  assert.match(querySelector(".score").textContent, /0\/100/);
+  assert.match(querySelector(".verdict").textContent, /Probably skip it/);
   assert.equal(button.hidden, true);
   assert.equal(button.onclick, null);
 });
@@ -131,9 +165,6 @@ test("an ISS card can compare sites and show the reachable window", async () => 
   });
   render({ timezone: location.timezone, observing_date: "2014-01-22", iss_status: "ready", nearby_available: true,
     events: [{ ...event, hourly_clouds: [{ time: "2014-01-23T11:00:00Z", cloud_pct: 10, factor: 0.9 }] }] }, "Home", location);
-  assert.match(querySelector(".why-score-summary").textContent, /Why this score:.*Score 30\/100/);
-  assert.equal(querySelector(".cloud-strip").children.length, 1);
-  assert.match(querySelector(".cloud-strip").children[0].textContent, /10%/);
   const button = querySelector(".nearby-button");
   assert.equal(button.hidden, false);
   await button.onclick();
@@ -158,7 +189,7 @@ test("the main card gives a plain-English verdict and hides unsupported nearby t
   assert.equal(querySelector(".verdict").textContent, "Worth a look");
   assert.match(querySelector(".direction").textContent, /northwest.*halfway/i);
   assert.equal(querySelector(".nearby-button").hidden, true);
-  assert.match(querySelector("#nearby-note").textContent, /Nearby suggestions aren’t available here/);
+  assert.equal(querySelector(".discover").hidden, false);
   assert.ok(!querySelector(".look-time").textContent.includes("GMT"));
 });
 
@@ -225,7 +256,7 @@ test("planet highlights, history stories, and site discovery verification render
   assert.equal(querySelector(".discover").hidden, false);
   await querySelector(".discover-button").onclick();
   const children = querySelector(".discover-result").children;
-  assert.match(children[0].textContent, /Prato Park \(\+15 pts/);
+  assert.match(children[0].textContent, /Prato Park · 10 min walk/);
   assert.match(children[1].textContent, /AI-verified · Verified likely open/);
   assert.match(children[2].textContent, /Open daily until 24:00/);
   assert.match(children[3].textContent, /Hours: Open daily until 24:00/);

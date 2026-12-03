@@ -10,9 +10,11 @@ from callisto.agents.planet_research import (
     ForecastHighlights, enrich_highlights, has_configured_provider, schedule_missing_highlights,
 )
 from callisto.planning.discovery import DiscoveryUnavailable, Point, discover_and_score
+from callisto.planning.eclipses import EclipseEvent, worldwide_eclipses
+from callisto.planning.meteor_showers import MeteorShowerEvent, worldwide_showers
 from callisto.planning.nearby import NearbyRequest, NearbyResponse, mark_nearby_availability, plan_nearby
 from callisto.planning.planet_history import match_stories
-from callisto.planning.tonight import TonightRequest, TonightResponse, forecast_tonight
+from callisto.planning.tonight import TonightRequest, TonightResponse, forecast_tonight, utc_now
 from callisto.providers.celestrak import OrbitalDataError, OrbitalDataUnavailableError, parse_iss_csv
 from callisto.providers.iss_cache import iss_cache_path, iss_valid_interval, refresh_iss_cache
 
@@ -34,6 +36,15 @@ def home() -> FileResponse:
 @app.get("/forecast", include_in_schema=False)
 def forecast_page() -> FileResponse:
     return FileResponse(_STATIC / "index.html")
+
+
+@app.get("/v1/sky-events")
+def sky_events() -> list[MeteorShowerEvent | EclipseEvent]:
+    now = utc_now()
+    return sorted(
+        [*worldwide_showers(now.date()), *worldwide_eclipses(now)],
+        key=lambda event: event.maximum.date() if isinstance(event, EclipseEvent) else event.peak_night,
+    )
 
 
 @app.post("/v1/tonight")
@@ -63,8 +74,6 @@ def refresh_iss(response: Response) -> dict:
     except (OrbitalDataError, OSError):
         pass
     else:
-        from callisto.planning.tonight import utc_now
-
         now = utc_now()
         interval = iss_valid_interval(satellite.epoch.utc_datetime(), now, now, now + timedelta(days=1))
         iss_status = "stale" if interval is None else "ready"

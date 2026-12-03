@@ -1,0 +1,9 @@
+**
+!Dockerfile
+!pyproject.toml
+!uv.lock
+!callisto/
+!callisto/**
+**/__pycache__/
+**/*.pyc
+**/.env*

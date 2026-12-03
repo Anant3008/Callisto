@@ -1,16 +1,5 @@
-const locations = {
-  greenwich: { latitude: 51.4779, longitude: 0, timezone: "Europe/London" },
-  "greenwich-station": { latitude: 51.478235, longitude: -0.014096, timezone: "Europe/London" },
-  delhi: { latitude: 28.6139, longitude: 77.209, timezone: "Asia/Kolkata" },
-  singapore: { latitude: 1.3521, longitude: 103.8198, timezone: "Asia/Singapore" },
-  sydney: { latitude: -33.8688, longitude: 151.2093, timezone: "Australia/Sydney" },
-  "new-york": { latitude: 40.7128, longitude: -74.006, timezone: "America/New_York" },
-  padua: { latitude: 45.4064, longitude: 11.8768, timezone: "Europe/Rome" },
-};
-
 const compass = ["north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"];
 const form = document.querySelector("#location-form");
-const site = document.querySelector("#site");
 const fields = document.querySelector("#coordinates");
 const submit = document.querySelector("#submit");
 const status = document.querySelector("#status");
@@ -19,15 +8,13 @@ const issNote = document.querySelector("#iss-note");
 const issRefresh = document.querySelector("#iss-refresh");
 const downloadCard = document.querySelector("#download-card");
 const downloadError = document.querySelector("#download-error");
-const nearbyNote = document.querySelector("#nearby-note");
+const moreEvents = document.querySelector("#more-events");
+const moreList = document.querySelector("#more-event-list");
 const template = document.querySelector("#event-template");
 let locationRequest = 0;
 let forecastRequest = 0;
 
 fields.elements.timezone.value = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-site.addEventListener("change", () => {
-  fields.hidden = fields.disabled = site.value !== "custom";
-});
 
 const locate = document.querySelector("#locate");
 const locationHelp = document.querySelector("#location-help");
@@ -39,41 +26,46 @@ function cancelLocationLookup() {
   }
 }
 form.addEventListener("change", cancelLocationLookup);
-if (globalThis.isSecureContext && navigator.geolocation) {
-  locate.hidden = false;
-  locate.onclick = () => {
-    const request = ++locationRequest;
-    locate.disabled = true;
+locate.onclick = () => {
+  if (!globalThis.isSecureContext || !navigator.geolocation) {
     locationHelp.hidden = false;
-    locationHelp.textContent = "Finding your location…";
-    navigator.geolocation.getCurrentPosition(({ coords }) => {
-      if (request !== locationRequest) return;
-      locate.disabled = false;
-      locationHelp.hidden = true;
-      site.value = "custom";
-      fields.hidden = fields.disabled = false;
-      fields.elements.latitude.value = coords.latitude;
-      fields.elements.longitude.value = coords.longitude;
-      fields.elements.timezone.value = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-      form.requestSubmit();
-    }, () => {
-      if (request !== locationRequest) return;
-      locate.disabled = false;
-      locationHelp.textContent = "We couldn’t get your location. Choose a nearby city or enter it manually.";
-    }, { timeout: 10_000 });
-  };
-}
+    locationHelp.textContent = "Location is unavailable in this browser. You can enter coordinates manually.";
+    return;
+  }
+  const request = ++locationRequest;
+  locate.disabled = true;
+  locationHelp.hidden = false;
+  locationHelp.textContent = "Finding your location…";
+  navigator.geolocation.getCurrentPosition(({ coords }) => {
+    if (request !== locationRequest) return;
+    locate.disabled = false;
+    locationHelp.hidden = true;
+    loadLocalForecast({
+      latitude: coords.latitude,
+      longitude: coords.longitude,
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+    }, "Near you", "auto");
+  }, () => {
+    if (request !== locationRequest) return;
+    locate.disabled = false;
+    locationHelp.textContent = "We couldn’t get your location. You can enter coordinates manually.";
+  }, { timeout: 10_000 });
+};
 
-form.addEventListener("submit", async (event) => {
+form.addEventListener("submit", (event) => {
   event.preventDefault();
   cancelLocationLookup();
-  const request = ++forecastRequest;
-  const label = site.value === "custom" ? "Custom location" : site.selectedOptions[0].textContent;
-  const location = locations[site.value] || {
+  loadLocalForecast({
     latitude: fields.elements.latitude.valueAsNumber,
     longitude: fields.elements.longitude.valueAsNumber,
     timezone: fields.elements.timezone.value.trim(),
-  };
+  }, "Custom location", form.elements.night.value);
+});
+
+async function loadLocalForecast(location, label, night) {
+  const request = ++forecastRequest;
+  document.querySelector("#local-forecast").hidden = false;
+  document.querySelector("#forecast-title").focus();
   submit.disabled = true;
   status.textContent = `Checking the sky for ${label}…`;
   downloadCard.hidden = true;
@@ -82,15 +74,18 @@ form.addEventListener("submit", async (event) => {
   list.replaceChildren();
   issNote.hidden = true;
   if (issRefresh) issRefresh.hidden = true;
-  nearbyNote.hidden = true;
+  moreList.replaceChildren();
+  moreEvents.hidden = true;
+  moreEvents.open = false;
   document.querySelector("#planet-highlights").hidden = true;
+  document.querySelector("#special-events").hidden = true;
 
   try {
     const response = await fetch("/v1/tonight", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        ...location, night: form.elements.night.value, include_additional_planets: true, include_highlights: true,
+        ...location, night, include_additional_planets: true, include_highlights: true,
       }),
     });
     if (request !== forecastRequest) return;
@@ -101,13 +96,26 @@ form.addEventListener("submit", async (event) => {
     if (!response.ok) throw new Error("Forecast request failed");
     const forecast = await response.json();
     if (request === forecastRequest) {
-      render(forecast, label, location);
+      render(forecast, label, location, night);
       scheduleHighlightRefresh(forecast.highlights, resultTimezoneClock(forecast.timezone), request);
     }
   } catch {
     if (request === forecastRequest) status.textContent = "The viewing forecast is unavailable. Try again.";
   } finally {
     if (request === forecastRequest) submit.disabled = false;
+  }
+}
+
+document.addEventListener("DOMContentLoaded", async () => {
+  const status = document.querySelector("#world-status");
+  try {
+    const response = await fetch("/v1/sky-events");
+    if (!response.ok) throw new Error("Sky calendar request failed");
+    const events = await response.json();
+    renderSpecialCards(events, document.querySelector("#world-cards"));
+    status.textContent = events.length ? "" : "No upcoming events in the current sky calendar.";
+  } catch {
+    status.textContent = "The worldwide sky calendar is unavailable. Try refreshing the page.";
   }
 });
 
@@ -145,7 +153,7 @@ function scheduleHighlightRefresh(highlights, when, request) {
   }, 1500);
 }
 
-function render(result, label, location) {
+function render(result, label, location, nightSelection = "auto") {
   const localTime = new Intl.DateTimeFormat(undefined, {
     timeZone: result.timezone, timeZoneName: "shortOffset",
     month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit",
@@ -157,7 +165,10 @@ function render(result, label, location) {
   }).format(new Date(result.observing_date));
   status.textContent = result.events.length
     ? `${label} · Night of ${night}`
-    : `No planet or space station viewing windows are predicted in ${label} for the night of ${night}.`;
+    : `${label} · Night of ${night}. No planet or space station viewing windows tonight.`;
+  const specials = [...(result.eclipses || []), ...(result.meteor_showers || [])];
+  document.querySelector("#special-events").hidden = !specials.length;
+  renderSpecialCards(specials, document.querySelector("#special-event-cards"), when);
   renderHighlights(result.highlights, simpleWhen);
 
   const shareRows = [];
@@ -167,7 +178,8 @@ function render(result, label, location) {
   ]));
   const ranked = result.events.map((event) => ({ event, advice: viewingAdvice(event) }))
     .sort((first, second) => first.advice.rank - second.advice.rank);
-  for (const { event, advice } of ranked) {
+  moreEvents.hidden = ranked.length <= 3;
+  for (const [index, { event, advice }] of ranked.entries()) {
     const item = template.content.cloneNode(true);
     const target = event.target === "ISS" ? "International Space Station" : event.target;
     item.querySelector(".target").textContent = target;
@@ -183,90 +195,11 @@ function render(result, label, location) {
     item.querySelector(".look-time").textContent = `Look at ${simpleWhen(event.look_time, event.target)}`;
     item.querySelector(".exact-look-time").textContent =
       `Exact look time ${when(event.look_time)} · ${Math.round(event.elevation_deg)}° above the horizon`;
-    const lookConditions = event.look_cloud_factor === null
-      ? "Cloud conditions at the look time are unknown."
-      : `Cloud factor at the look time: ${event.look_cloud_factor.toFixed(2)} out of 1.`;
-    const windowConditions = event.cloud_factor === null
-      ? "Complete cloud-layer data is unavailable for this window."
-      : `Average for this window: ${event.cloud_factor.toFixed(2)}.`;
-    item.querySelector(".conditions").textContent = `${lookConditions} ${windowConditions} Source: Open-Meteo.`;
-    if (event.photometry) {
-      const optics = event.photometry;
-      const details = [`Reference clear sky: ${optics.optical_airmass.toFixed(2)} air masses, `
-        + `${Math.round(optics.clear_sky_transmission_fraction * 100)}% of target light transmitted.`];
-      if (event.iss_brightness && optics.target_v_mag_clear_sky !== null) {
-        const brightness = event.iss_brightness;
-        details.push(`Experimental ISS brightness: about magnitude ${optics.target_v_mag_clear_sky.toFixed(1)} in a reference clear sky.`
-          + ` Range ${Math.round(brightness.slant_range_km)} km, solar phase ${Math.round(brightness.solar_phase_deg)}°.`);
-      } else if (event.target !== "ISS" && optics.target_v_mag_clear_sky !== null) {
-        details.push(`Estimated ${event.target} brightness: magnitude ${optics.target_v_mag_clear_sky.toFixed(2)}.`);
-      }
-      if (optics.moonlight_v_mcd_m2 !== null && optics.moonlight_v_mcd_m2 > 0) {
-        details.push(`Estimated scattered moonlight in this direction: ${optics.moonlight_v_mcd_m2.toFixed(2)} mcd/m².`);
-      }
-      if (optics.artificial_zenith_mcd_m2 !== null) {
-        details.push(`Atlas artificial skyglow overhead: ${optics.artificial_zenith_mcd_m2.toFixed(2)} mcd/m².`);
-      }
-      const photometry = item.querySelector(".photometry");
-      photometry.textContent = details.join(" ");
-      photometry.hidden = false;
-    }
-    if (event.twilight_reference) {
-      const twilight = item.querySelector(".twilight-reference");
-      const luminance = event.twilight_reference.reference_sky_mcd_m2;
-      twilight.textContent = `Clear-sky twilight reference in this direction: ${luminance.toPrecision(2)} mcd/m². `
-        + "Based on measurements from rural Maryland.";
-      twilight.hidden = false;
-    }
-    if (event.venus_timing) {
-      const timing = event.venus_timing;
-      const improvement = timing.candidate_margin_v_mag - timing.baseline_margin_v_mag;
-      const result = item.querySelector(".venus-timing");
-      const candidate = when(timing.candidate_time);
-      const baseline = when(timing.baseline_time);
-      result.textContent = timing.applied
-        ? `Experimental look time: ${candidate}. The reference twilight model favors it over ${baseline} by ${improvement.toFixed(1)} mag.`
-        : `Experimental comparison: the reference twilight model favors ${candidate} over ${baseline} by ${improvement.toFixed(1)} mag.`;
-      result.hidden = false;
-    }
-    if (event.detection) {
-      const estimate = event.detection;
-      const message = item.querySelector(".detection");
-      const unavailable = {
-        twilight: "The dark sky detection margin is unavailable during twilight.",
-        moonlight_unmodeled: "The target is too close to the Moon for this model.",
-        outside_scotopic_range: "Sky brightness is outside the model’s range.",
-        target_magnitude_unavailable: "Target brightness is unavailable.",
-      };
-      if (estimate.status === "reference") {
-        const margin = estimate.margin_v_mag;
-        message.textContent = `Dark sky reference margin: ${margin >= 0 ? "+" : ""}${margin.toFixed(2)} mag. `
-          + "Assumes a dark-adapted observer and an unobstructed, cloudless view away from local light pollution.";
-      } else {
-        message.textContent = unavailable[estimate.status];
-      }
-      message.hidden = !message.textContent;
-    }
-    const {
-      score, elevation_factor: elevationFactor, moonlight_penalty: moonlightPenalty,
-      moon_separation_deg: moonSeparation, data_status: dataStatus,
-      transparency_factor: transparency, skyglow_factor: skyglow,
-      interval_cloud_factor: intervalCloud,
-    } = event.observability;
-    item.querySelector(".score").textContent = score === null
-      ? "Viewing score unavailable · Incomplete cloud data for the recommended interval"
-      : `Heuristic viewing score · ${score}/100${dataStatus === "partial" ? " · Partial data" : ""}`;
-    const percent = (factor) => `${Math.round(factor * 100)}%`;
-    const scoreFactors = item.querySelector(".score-factors");
-    scoreFactors.hidden = score === null;
-    if (score !== null) {
-      scoreFactors.textContent = `Relative viewing score combines an elevation factor of ${percent(elevationFactor)}, `
-        + `a recommended-interval cloud factor of ${percent(intervalCloud)}, and a moonlight penalty of ${percent(moonlightPenalty)}. `
-        + `The Moon is ${Math.round(moonSeparation)}° away from the target at the recommended time. `
-        + (transparency == null ? "Surface visibility unavailable. " : `Surface visibility factor ${percent(transparency)} (Open-Meteo proxy). `)
-        + (skyglow == null ? "Atlas skyglow unavailable." : `Skyglow factor ${percent(skyglow)} (World Atlas, Falchi et al.).`);
-    }
-    renderWhyScore(item, event, result.timezone);
+    const { transparency_factor: haze, moonlight_penalty: moonlight } = event.observability;
+    const conditions = [];
+    if (haze != null && haze < 0.75) conditions.push("Haze may soften the view.");
+    if (moonlight > 0.1) conditions.push("Moonlight may wash out faint objects.");
+    item.querySelector(".conditions").textContent = conditions.join(" ");
     if (advice.shareable && shareRows.length < 3) {
       shareRows.push({
         target: event.target,
@@ -287,7 +220,7 @@ function render(result, label, location) {
           location, event.window_start);
       }
     }
-    list.append(item);
+    (index < 3 ? list : moreList).append(item);
   }
   downloadCard.hidden = shareRows.length === 0;
   downloadError.hidden = true;
@@ -300,8 +233,6 @@ function render(result, label, location) {
       downloadError.hidden = false;
     }
   } : null;
-  nearbyNote.hidden = !location || result.nearby_available || !result.events.some((event) => event.target === "ISS");
-  nearbyNote.textContent = "Nearby suggestions aren’t available here yet. You can still use the forecast above.";
   issNote.hidden = ["ready", "not_checked"].includes(result.iss_status);
   issNote.textContent = result.iss_status === "stale"
     ? "We don’t have a fresh space station forecast for this night."
@@ -314,9 +245,9 @@ function render(result, label, location) {
         const res = await fetch("/v1/iss/refresh", { method: "POST" });
         const payload = res.ok ? await res.json() : null;
         if (payload?.iss_status === "ready") {
-          form.requestSubmit();
+          if (location) await loadLocalForecast(location, label, nightSelection);
         } else {
-          issNote.textContent = "CelesTrak is unreachable right now. Try refreshing again shortly.";
+          issNote.textContent = "The space station forecast is still unavailable. Try again later.";
         }
       } catch {
         issNote.textContent = "Could not refresh the space station forecast right now.";
@@ -344,16 +275,102 @@ function renderPlanetStory(container, story) {
   container.hidden = false;
 }
 
+function renderSpecialCards(events, cards, when) {
+  cards.replaceChildren();
+  const peakDate = new Intl.DateTimeFormat(undefined, {
+    timeZone: "UTC", month: "short", day: "numeric",
+  });
+  for (const event of events) {
+    if (event.kind === "solar" || event.kind === "lunar") {
+      cards.append(renderEclipseCard(event, when));
+      continue;
+    }
+    const shower = event;
+    const card = document.createElement("article");
+    card.className = "sky-story meteor-story";
+    const title = document.createElement("h4");
+    title.textContent = `${shower.name} meteor shower`;
+    const timing = document.createElement("p");
+    timing.className = "highlight-score";
+    const peak = peakDate.format(new Date(shower.peak_night));
+    timing.textContent = `Calendar peak · Night of ${peak}`;
+    const note = document.createElement("p");
+    if (shower.window_start && shower.window_end) {
+      const weather = shower.cloud_factor == null ? "Cloud forecast unavailable."
+        : shower.cloud_factor >= 0.75 ? "Clouds look favorable." : "Clouds may make meteors harder to see.";
+      note.textContent = `Local dark-sky window: ${when(shower.window_start)} – ${when(shower.window_end)}. ${weather} Use your eyes and scan a wide patch of sky away from lights and the Moon.`;
+    } else if (when) {
+      note.textContent = "Upcoming peak. Check back closer to the date for a local window.";
+    }
+    const source = document.createElement("a");
+    source.href = shower.source_url;
+    source.textContent = "International Meteor Organization";
+    card.append(title, timing);
+    if (note.textContent) card.append(note);
+    card.append(source);
+    cards.append(card);
+  }
+}
+
+function renderEclipseCard(event, when) {
+  const card = document.createElement("article");
+  const title = document.createElement("h4");
+  card.className = `sky-story ${event.kind}-story`;
+  title.textContent = event.name;
+  const timing = document.createElement("p");
+  timing.className = "highlight-score";
+  const formatUTC = new Intl.DateTimeFormat(undefined, {
+    timeZone: "UTC", timeZoneName: "short", month: "short", day: "numeric",
+    hour: "numeric", minute: "2-digit",
+  });
+  const visible = event.local_status === "visible";
+  const day = formatUTC.format(new Date(event.maximum));
+  if (visible) {
+    timing.textContent = `Visible from your location · ${when(event.window_start)} – ${when(event.window_end)}`;
+  } else if (event.local_status === "not_visible") {
+    timing.textContent = `Not visible from your location · ${when(event.maximum)}`;
+  } else {
+    timing.textContent = `Global maximum · ${day}`;
+  }
+  const note = document.createElement("p");
+  const details = [];
+  if (visible) {
+    details.push(`Local phase: ${event.local_phase}.`);
+    if (event.local_maximum) details.push(`Maximum at ${when(event.local_maximum)}.`);
+    if (event.obscuration != null) details.push(`${Math.round(event.obscuration * 100)}% of the Sun covered at maximum.`);
+    if (event.local_phase === "penumbral") details.push("The Moon’s shading may be difficult to notice.");
+    if (event.cloud_factor != null) details.push(event.cloud_factor >= 0.75
+      ? "Clouds look favorable." : "Clouds may obscure the view.");
+    else details.push("Cloud conditions aren’t included for this window.");
+  } else if (event.local_status === "not_visible") {
+    details.push(event.kind === "lunar" ? "The Moon stays below your horizon during the eclipse."
+      : "The eclipse is outside your viewing area or occurs below your horizon.");
+  }
+  if (event.kind === "solar" && event.local_status !== "not_visible") {
+    details.push("Use proper solar eye protection.");
+  }
+  note.textContent = details.join(" ");
+  const source = document.createElement("a");
+  source.href = event.source_url;
+  source.textContent = "NASA eclipse predictions and maps";
+  card.append(title, timing);
+  if (details.length) card.append(note);
+  card.append(source);
+  if (event.kind === "solar" && event.local_status !== "not_visible") {
+    const safety = document.createElement("a");
+    safety.href = "https://science.nasa.gov/eclipses/safety/";
+    safety.textContent = "NASA eye safety and eclipse glasses";
+    card.append(safety);
+  }
+  return card;
+}
+
 function renderHighlights(highlights, when) {
   const section = document.querySelector("#planet-highlights");
   const cards = document.querySelector("#highlight-cards");
   cards.textContent = "";
-  section.hidden = !highlights;
-  if (!highlights) return;
-  if (!highlights.length) {
-    cards.textContent = "0/10 · No close pairing in the local viewing windows.";
-    return;
-  }
+  section.hidden = !highlights?.length;
+  if (!highlights?.length) return;
   for (const highlight of highlights.slice(0, 3)) {
     const card = document.createElement("article");
     const title = document.createElement("h4");
@@ -363,17 +380,11 @@ function renderHighlights(highlights, when) {
     const verdict = highlight.score >= 9 ? "Make time for this"
       : highlight.score >= 5 ? "Worth a look"
       : highlight.score === 0 ? "Poor viewing conditions" : "A difficult glimpse";
-    score.textContent = highlight.score === null
-      ? "Highlight score unavailable · Incomplete weather"
-      : `${highlight.score}/10 · ${verdict}`;
-    const line = document.createElement("p");
-    line.className = "highlight-line";
-    line.textContent = highlight.observing_tip || highlight.line;
+    score.textContent = highlight.score === null ? "Check the sky first" : verdict;
     const details = document.createElement("p");
     const time = when(highlight.look_time, highlight.planet);
-    const separation = highlight.separation_deg.toFixed(1);
-    details.textContent = `At ${time} · ${separation}° apart. ${viewingDirection(highlight)}`;
-    card.append(title, score, line, details);
+    details.textContent = `Look at ${time}. ${viewingDirection(highlight)}`;
+    card.append(title, score, details);
     if (highlight.sources?.length) {
       const sources = document.createElement("details");
       const heading = document.createElement("summary");
@@ -419,38 +430,6 @@ function viewingDirection(event) {
   const height = event.elevation_deg < 25 ? "low in the sky"
     : event.elevation_deg < 65 ? "about halfway up the sky" : "high overhead";
   return `Face ${bearing} and look ${height}.`;
-}
-
-function renderWhyScore(item, event, timezone) {
-  const container = item.querySelector(".why-score");
-  const summary = item.querySelector(".why-score-summary");
-  const strip = item.querySelector(".cloud-strip");
-  if (!container || !summary || !strip) return;
-  const obs = event.observability || {};
-  const parts = [];
-  if (obs.score !== null && obs.score !== undefined) {
-    parts.push(`Score ${obs.score}/100`);
-  }
-  if (obs.interval_cloud_factor !== null && obs.interval_cloud_factor !== undefined) {
-    parts.push(`${Math.round((1 - obs.interval_cloud_factor) * 100)}% clouds`);
-  }
-  parts.push(`${Math.round(event.elevation_deg)}° up`);
-  if (obs.transparency_factor !== null && obs.transparency_factor !== undefined) {
-    parts.push(obs.transparency_factor >= 0.75 ? "clear air" : "hazy");
-  }
-  if (obs.moonlight_penalty > 0.1) {
-    parts.push("bright Moon");
-  }
-  summary.textContent = `Why this score: ${parts.join(" · ")}`;
-  strip.textContent = "";
-  const hourClock = new Intl.DateTimeFormat(undefined, { timeZone: timezone, hour: "numeric", minute: "2-digit" });
-  for (const point of (event.hourly_clouds || []).slice(0, 6)) {
-    const pill = document.createElement("span");
-    pill.className = "cloud-pill";
-    pill.textContent = `${hourClock.format(new Date(point.time))} · ${point.cloud_pct}%`;
-    strip.append(pill);
-  }
-  container.hidden = false;
 }
 
 function appendEvidenceBlock(container, verdict) {
@@ -578,7 +557,7 @@ function renderDiscoveryResult(output, data) {
     const message = document.createElement("p");
     message.textContent = scoring.status === "pass_unavailable"
       ? "This ISS pass is no longer available for site discovery."
-      : "No nearby public parks or viewpoints beat your local viewing score by more than 10 points.";
+      : "We didn’t find a nearby spot with a noticeably better view.";
     output.append(message);
     return;
   }
@@ -598,7 +577,7 @@ function renderDiscoveryResult(output, data) {
         ? `${Math.ceil(preview.driving_route.seconds / 60)} min drive`
         : preview.travel_status.replaceAll("_", " ");
     const closedTag = site.status === "verified_closed" ? " · Excluded (closed)" : "";
-    summary.textContent = `${preview.name} (+${site.score_gain} pts · ${routeText}${closedTag})`;
+    summary.textContent = `${preview.name} · ${routeText}${closedTag}`;
     output.append(summary);
 
     const siteAttempts = bySite.get(site.id) || [];
@@ -608,7 +587,7 @@ function renderDiscoveryResult(output, data) {
     } else if (data.agent_evidence?.status === "not_configured") {
       const note = document.createElement("p");
       note.className = "evidence-badge is-uncertain";
-      note.textContent = "Unverified · Live access verification requires an agent provider key.";
+      note.textContent = "Access unconfirmed. Check opening hours before leaving.";
       output.append(note);
     }
   }

@@ -5,6 +5,7 @@ description = "Local night-sky and orbital event planning"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "astronomy-engine==2.1.19",
     "fastapi",
     "filelock>=4.3.2",
     "httpx2",
