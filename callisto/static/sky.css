@@ -131,6 +131,8 @@ summary { width: fit-content; min-height: 44px; padding-block: .6rem; color: var
 }
 
 .find-planet { margin-top: .35rem; }
+.finder-confirm { display: flex; align-items: center; gap: .55rem; min-height: 44px; }
+.finder-confirm input { width: 1.15rem; min-height: 1.15rem; margin: 0; }
 .finder-position { margin-top: .85rem; color: var(--ink); font-weight: 650; }
 .finder-key { text-align: center; font-size: .85rem; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

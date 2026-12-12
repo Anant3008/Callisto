@@ -3,18 +3,16 @@ const radiansPerDegree = Math.PI / 180;
 const finderRefreshMs = 30_000;
 const finderTimeoutMs = 8_000;
 const aimTolerance = 5;
+const calibrationTiltLimit = 15;
 const announcementDelayMs = 650;
 let finderSession;
 
 function phoneDirection(event) {
-  const { absolute, alpha, beta, gamma, webkitCompassHeading, webkitCompassAccuracy } = event;
-  if (![beta, gamma].every(Number.isFinite)) return null;
-  if (absolute ? !Number.isFinite(alpha)
-    : !([webkitCompassHeading, webkitCompassAccuracy].every(Number.isFinite)
-      && webkitCompassHeading >= 0 && webkitCompassAccuracy >= 0 && webkitCompassAccuracy <= 30)) return null;
+  const { absolute, alpha, beta, gamma } = event;
+  if (!absolute || ![alpha, beta, gamma].every(Number.isFinite)) return null;
 
   // Rotate the vector pointing out of the back of the phone (W3C Z-X-Y convention).
-  const yaw = (absolute ? alpha : -webkitCompassHeading) * radiansPerDegree;
+  const yaw = alpha * radiansPerDegree;
   const pitch = beta * radiansPerDegree;
   const roll = gamma * radiansPerDegree;
   const east = -Math.cos(yaw) * Math.sin(roll) - Math.sin(yaw) * Math.sin(pitch) * Math.cos(roll);
@@ -25,14 +23,15 @@ function phoneDirection(event) {
   };
 }
 
-function aimOffset(target, phone) {
+function aimOffset(target, phone, northReference) {
+  if (!northReference) return null;
   return {
-    turn: ((target.azimuth_deg - phone.azimuth_deg + 540) % 360) - 180,
+    turn: ((target.azimuth_deg - phone.azimuth_deg + northReference.azimuth_deg + 540) % 360) - 180,
     tilt: target.elevation_deg - phone.elevation_deg,
   };
 }
 
-function openPlanetFinder(event, location, lookTime) {
+function openPlanetFinder(event, location, site, lookTime) {
   finderSession?.abort();
   const session = new AbortController();
   finderSession = session;
@@ -44,14 +43,21 @@ function openPlanetFinder(event, location, lookTime) {
   const announcement = find(".finder-announcement");
   const sensorStatus = find(".finder-sensor-status");
   const aim = find(".finder-aim");
+  const confirmation = find(".finder-confirm");
+  const atSite = find(".finder-confirm input");
   const enable = find(".finder-enable");
+  const calibration = find(".finder-calibration");
+  const setNorth = find(".finder-set-north");
   const reticle = find(".finder-crosshair span");
   const guidance = find(".finder-guidance");
   const DeviceOrientation = window.DeviceOrientationEvent;
-  const params = new URLSearchParams({ latitude: location.latitude, longitude: location.longitude });
-  const url = `/v1/planets/${encodeURIComponent(event.target)}/position?${params}`;
+  const url = `/v1/planets/${encodeURIComponent(event.target)}/position`;
+  const coordinates = JSON.stringify({ latitude: location.latitude, longitude: location.longitude });
   let position;
+  let latestPhone;
+  let northReference;
   let lastReading = 0;
+  let magneticOnly = false;
   let refreshTimer;
   let sensorTimer;
   let announcementTimer;
@@ -70,17 +76,27 @@ function openPlanetFinder(event, location, lookTime) {
   }
 
   const canAim = () => position && !position.daylight && position.elevation_deg > 0;
+  const hasRecentReading = () => latestPhone && performance.now() - lastReading < finderTimeoutMs;
   function updateAimVisibility() {
-    const enabled = Boolean(canAim() && isSecureContext && DeviceOrientation);
-    const tracking = enabled && performance.now() - lastReading < finderTimeoutMs && lastReading > 0;
+    const available = Boolean(canAim() && isSecureContext && DeviceOrientation);
+    const enabled = available && atSite.checked;
+    const hasHeading = enabled && hasRecentReading();
+    const tracking = hasHeading && Boolean(northReference);
+    confirmation.hidden = !available;
     aim.hidden = !tracking;
-    enable.hidden = !enabled || tracking;
+    enable.hidden = !enabled || Boolean(hasHeading);
+    calibration.hidden = !hasHeading || Boolean(northReference);
+    setNorth.disabled = !hasHeading || Math.abs(latestPhone.elevation_deg) > calibrationTiltLimit;
     if (!tracking) {
       clearTimeout(announcementTimer);
       announcement.textContent = "";
       guidance.textContent = "";
     }
-    if (!enabled) sensorStatus.textContent = "";
+    if (!enabled) {
+      northReference = undefined;
+      latestPhone = undefined;
+      sensorStatus.textContent = "";
+    }
   }
 
   async function refreshPosition() {
@@ -91,7 +107,12 @@ function openPlanetFinder(event, location, lookTime) {
     signal.addEventListener("abort", cancel, { once: true });
     const deadline = setTimeout(cancel, finderTimeoutMs);
     try {
-      const response = await fetch(url, { signal: request.signal });
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: coordinates,
+        signal: request.signal,
+      });
       if (!response.ok) throw new Error("Position unavailable");
       const current = await response.json();
       if (signal.aborted) return;
@@ -122,13 +143,30 @@ function openPlanetFinder(event, location, lookTime) {
   }
 
   function onOrientation(reading) {
-    if (!canAim()) return;
+    if (!canAim() || !atSite.checked) return;
     const phone = phoneDirection(reading);
-    if (!phone) return;
+    if (!phone) {
+      if (Number.isFinite(reading.webkitCompassHeading) && reading.webkitCompassHeading >= 0
+        && !hasRecentReading()) {
+        magneticOnly = true;
+        updateAimVisibility();
+        const message = "This browser reports magnetic north only. Use the map and directions above.";
+        if (sensorStatus.textContent !== message) sensorStatus.textContent = message;
+      }
+      return;
+    }
+    latestPhone = phone;
     lastReading = performance.now();
-    const sensorNote = reading.absolute ? "" : "Approximate heading from your magnetic compass.";
-    if (sensorStatus.textContent !== sensorNote) sensorStatus.textContent = sensorNote;
-    const { turn, tilt } = aimOffset(position, phone);
+    magneticOnly = false;
+    if (sensorStatus.textContent) sensorStatus.textContent = "";
+    updateAimVisibility();
+    showAim(phone);
+  }
+
+  function showAim(phone) {
+    const offset = aimOffset(position, phone, northReference);
+    if (!offset) return;
+    const { turn, tilt } = offset;
     const aligned = Math.abs(turn) <= aimTolerance && Math.abs(tilt) <= aimTolerance;
     const clamp = (offset) => Math.max(-43, Math.min(43, offset));
     reticle.style.left = `${50 + (aligned ? 0 : clamp(turn))}%`;
@@ -137,7 +175,6 @@ function openPlanetFinder(event, location, lookTime) {
     if (Math.abs(turn) > aimTolerance) instructions.push(turn > 0 ? "Turn right" : "Turn left");
     if (Math.abs(tilt) > aimTolerance) instructions.push(tilt > 0 ? "Tilt up" : "Tilt down");
     const cue = aligned ? "Look here" : instructions.join(" · ");
-    updateAimVisibility();
     if (guidance.textContent !== cue) {
       guidance.textContent = cue;
       clearTimeout(announcementTimer);
@@ -148,26 +185,40 @@ function openPlanetFinder(event, location, lookTime) {
   }
 
   enable.onclick = async () => {
+    if (!canAim() || !atSite.checked) return;
+    northReference = undefined;
+    latestPhone = undefined;
     enable.disabled = true;
     try {
       if (typeof DeviceOrientation.requestPermission === "function"
         && await DeviceOrientation.requestPermission(true) !== "granted") {
         throw new Error("Compass permission denied");
       }
-      if (signal.aborted) return;
+      if (signal.aborted || !atSite.checked) return;
       window.addEventListener("deviceorientationabsolute", onOrientation, { signal });
       window.addEventListener("deviceorientation", onOrientation, { signal });
       sensorStatus.textContent = "Move your phone to check the compass.";
       clearInterval(sensorTimer);
       sensorTimer = setInterval(() => {
         updateAimVisibility();
-        if (canAim() && aim.hidden) sensorStatus.textContent = "No reliable compass reading. Use the directions above.";
+        if (canAim() && atSite.checked && !hasRecentReading() && !magneticOnly) {
+          sensorStatus.textContent = "No recent compass reading. Move your phone or use the directions above.";
+        }
       }, finderTimeoutMs);
     } catch {
       if (!signal.aborted) sensorStatus.textContent = "Compass unavailable. Use the directions above.";
     } finally {
       if (!signal.aborted) enable.disabled = false;
     }
+  };
+
+  setNorth.onclick = () => {
+    if (!canAim() || !atSite.checked || !hasRecentReading()
+      || Math.abs(latestPhone.elevation_deg) > calibrationTiltLimit) return;
+    // Absolute readings may be magnetic. Use the measured bearing while facing true north.
+    northReference = latestPhone;
+    updateAimVisibility();
+    showAim(latestPhone);
   };
 
   signal.addEventListener("abort", () => {
@@ -177,6 +228,7 @@ function openPlanetFinder(event, location, lookTime) {
   }, { once: true });
   finderDialog.addEventListener("close", () => session.abort(), { once: true, signal });
   find("#planet-finder-title").textContent = `Find ${event.target}`;
+  find(".finder-site").textContent = site;
   status.textContent = "Checking the current position…";
   positionLabel.textContent = `Scheduled position · ${lookTime}`;
   announcement.textContent = "";
@@ -186,9 +238,16 @@ function openPlanetFinder(event, location, lookTime) {
     refreshPosition();
   };
   sensorStatus.textContent = "";
+  atSite.checked = false;
+  atSite.onchange = () => {
+    magneticOnly = false;
+    updateAimVisibility();
+  };
+  confirmation.hidden = true;
   enable.hidden = true;
   enable.disabled = false;
   aim.hidden = true;
+  calibration.hidden = true;
   showDirection(event);
   finderDialog.showModal();
   refreshPosition();

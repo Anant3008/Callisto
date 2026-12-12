@@ -74,6 +74,7 @@ async function loadLocalForecast(location, label, night) {
   let rendered = false;
   document.querySelector("#local-forecast").hidden = false;
   submit.disabled = true;
+  issRefresh.disabled = true;
   retry.hidden = true;
   retry.onclick = () => loadLocalForecast(location, label, night);
   cancel.hidden = false;
@@ -113,6 +114,7 @@ async function loadLocalForecast(location, label, night) {
         feedback.hidden = true;
         cancel.hidden = true;
         submit.disabled = false;
+        issRefresh.disabled = false;
         heading.focus();
       } else {
         renderHighlights(update.highlights, when);
@@ -129,6 +131,7 @@ async function loadLocalForecast(location, label, night) {
   } finally {
     if (request === forecastRequest) {
       submit.disabled = false;
+      if (!rendered) issRefresh.disabled = false;
       cancel.hidden = true;
     }
   }
@@ -249,7 +252,7 @@ function render(result, label, location, nightSelection = "auto") {
       const finder = item.querySelector(".find-planet");
       finder.hidden = false;
       finder.ariaLabel = `Find ${target} in the sky`;
-      finder.onclick = () => openPlanetFinder(event, location, when(event.look_time));
+      finder.onclick = () => openPlanetFinder(event, location, site, when(event.look_time));
     }
     item.querySelector(".look-time").textContent = `Look at ${simpleWhen(event.look_time, event.target)}`;
     item.querySelector(".exact-look-time").textContent =
@@ -299,19 +302,24 @@ function render(result, label, location, nightSelection = "auto") {
   if (issRefresh) {
     issRefresh.hidden = issNote.hidden;
     issRefresh.onclick = issNote.hidden ? null : async () => {
+      if (submit.disabled || issRefresh.disabled) return;
+      const request = forecastRequest;
       issRefresh.disabled = true;
       try {
         const res = await fetch("/v1/iss/refresh", { method: "POST" });
         const payload = res.ok ? await res.json() : null;
+        if (request !== forecastRequest) return;
         if (payload?.iss_status === "ready") {
           if (location) await loadLocalForecast(location, label, nightSelection);
         } else {
           issNote.textContent = "The space station forecast is still unavailable. Try again later.";
         }
       } catch {
-        issNote.textContent = "Could not refresh the space station forecast right now.";
+        if (request === forecastRequest) {
+          issNote.textContent = "Could not refresh the space station forecast right now.";
+        }
       } finally {
-        issRefresh.disabled = false;
+        if (request === forecastRequest) issRefresh.disabled = false;
       }
     };
   }

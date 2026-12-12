@@ -49,15 +49,17 @@ class TonightTests(unittest.TestCase):
 
     def test_planet_position_returns_uncached_coordinates_and_validates_observer(self):
         path = "/v1/planets/Venus/position"
-        params = {"latitude": GREENWICH["latitude"], "longitude": GREENWICH["longitude"]}
-        response = self.client.get(path, params=params)
+        coordinates = {"latitude": GREENWICH["latitude"], "longitude": GREENWICH["longitude"]}
+        response = self.client.post(path, json=coordinates)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["cache-control"], "no-store")
         position = response.json()
         self.assertTrue(0 <= position["azimuth_deg"] < 360)
         self.assertTrue(-90 <= position["elevation_deg"] <= 90)
         self.assertIsInstance(position["daylight"], bool)
-        self.assertEqual(self.client.get(path, params={**params, "latitude": 91}).status_code, 422)
+        self.assertEqual(self.client.post(path, json={**coordinates, "latitude": 91}).status_code, 422)
+        self.assertEqual(self.client.post(path, params=coordinates).status_code, 422)
+        self.assertEqual(self.client.get(path).status_code, 405)
 
     def test_serves_screen_and_usable_venus_window(self):
         page = self.client.get("/")

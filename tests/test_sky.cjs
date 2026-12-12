@@ -31,6 +31,7 @@ function setupRender(fetch) {
     toDataURL: () => "data:image/png;base64,fixture",
   };
   const context = vm.createContext({
+    AbortController,
     fetch,
     document: {
       addEventListener() {},
@@ -49,7 +50,7 @@ function setupRender(fetch) {
     },
   });
   vm.runInContext(readFileSync(join(__dirname, "../callisto/static/sky.js"), "utf8"), context);
-  return { render: context.render, querySelector, drawn, anchor };
+  return { render: context.render, loadLocalForecast: context.loadLocalForecast, querySelector, drawn, anchor };
 }
 
 test("London's repeated local hour has distinct offsets on the event card", () => {
@@ -262,16 +263,64 @@ test("planet highlights, history stories, and site discovery verification render
   assert.match(children[3].textContent, /Hours: Open daily until 24:00/);
 });
 
-test("planet finder computes phone aim across north and rejects relative orientation", () => {
+test("planet finder computes phone aim across north and rejects magnetic-only orientation", () => {
   const context = vm.createContext({ document: { querySelector() {} } });
   vm.runInContext(readFileSync(join(__dirname, "../callisto/static/planet-finder.js"), "utf8"), context);
   const UPRIGHT = 90;
   const phone = context.phoneDirection({ absolute: true, alpha: 2, beta: UPRIGHT, gamma: 0 });
   const target = { azimuth_deg: 3, elevation_deg: 20 };
-  const offset = context.aimOffset(target, phone);
+  const offset = context.aimOffset(target, phone, { azimuth_deg: 0 });
   assert.equal(offset.turn, 5);
   assert.equal(Math.round(offset.tilt), target.elevation_deg);
   assert.equal(context.phoneDirection({ absolute: false, alpha: 2, beta: UPRIGHT, gamma: 0 }), null);
+  const magneticHeading = 90;
+  const compassAccuracy = 2;
+  assert.equal(context.phoneDirection({
+    absolute: false, beta: UPRIGHT, gamma: 0,
+    webkitCompassHeading: magneticHeading, webkitCompassAccuracy: compassAccuracy,
+  }), null);
+});
+
+test("absolute orientation requires calibration and corrects a magnetic bearing", () => {
+  const context = vm.createContext({ document: { querySelector() {} } });
+  vm.runInContext(readFileSync(join(__dirname, "../callisto/static/planet-finder.js"), "utf8"), context);
+  const eastDeclination = 12;
+  const target = { azimuth_deg: 90, elevation_deg: 30 };
+  const magneticReading = { azimuth_deg: 90, elevation_deg: target.elevation_deg };
+  assert.equal(context.aimOffset(target, magneticReading), null);
+  const trueNorthReading = { azimuth_deg: -eastDeclination, elevation_deg: 0 };
+  assert.equal(context.aimOffset(target, magneticReading, trueNorthReading).turn, -eastDeclination);
+  const correctedReading = { ...magneticReading, azimuth_deg: target.azimuth_deg - eastDeclination };
+  assert.equal(context.aimOffset(target, correctedReading, trueNorthReading).turn, 0);
+});
+
+test("a late ISS retry does not replace a newer location request", async () => {
+  const oldPlace = { latitude: 51.4779, longitude: 0, timezone: "Europe/London" };
+  const newPlace = { latitude: 28.61, longitude: 77.21, timezone: "Asia/Kolkata" };
+  const requests = [];
+  let finishRefresh;
+  let finishForecast;
+  const refresh = new Promise(resolve => { finishRefresh = resolve; });
+  const forecast = new Promise(resolve => { finishForecast = resolve; });
+  const { render, querySelector, loadLocalForecast } = setupRender((url, options) => {
+    requests.push([url, options.body]);
+    if (url === "/v1/iss/refresh") return refresh;
+    assert.equal(JSON.parse(options.body).latitude, newPlace.latitude);
+    return forecast;
+  });
+  render({ timezone: oldPlace.timezone, observing_date: "2026-12-12", iss_status: "stale", events: [] },
+    "Greenwich", oldPlace);
+  const retry = querySelector("#iss-refresh");
+  const oldRequest = retry.onclick();
+  const newRequest = loadLocalForecast(newPlace, "New Delhi", "auto");
+  await retry.onclick();
+  finishRefresh({ ok: true, json: async () => ({ iss_status: "ready" }) });
+  await oldRequest;
+  assert.deepEqual(requests.map(([url]) => url), ["/v1/iss/refresh", "/v1/tonight/stream"]);
+  assert.equal(retry.disabled, true);
+  finishForecast({ ok: false });
+  await newRequest;
+  assert.equal(retry.disabled, false);
 });
 
 test("forecast messages yield the first result while the highlights line is pending", async () => {

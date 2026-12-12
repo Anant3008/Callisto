@@ -4,7 +4,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException, Query, Response
+from fastapi import Body, FastAPI, HTTPException, Response
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -52,12 +52,12 @@ def sky_events() -> list[MeteorShowerEvent | EclipseEvent]:
     )
 
 
-@app.get("/v1/planets/{planet}/position")
+@app.post("/v1/planets/{planet}/position")
 def planet_position(
     planet: Planet,
     response: Response,
-    latitude: float = Query(ge=-90, le=90),
-    longitude: float = Query(ge=-180, le=180),
+    latitude: float = Body(ge=-90, le=90),
+    longitude: float = Body(ge=-180, le=180),
 ) -> dict[str, float | bool]:
     response.headers["Cache-Control"] = "no-store"
     observer = Observer(latitude, longitude)

@@ -137,6 +137,7 @@
     <p class="finder-status" role="status"></p>
     <button type="button" class="finder-retry secondary" hidden>Retry live position</button>
     <p class="finder-position"></p>
+    <p class="finder-site"></p>
     <figure class="finder-map" aria-hidden="true">
       <span class="finder-north">N</span><span class="finder-east">E</span>
       <span class="finder-south">S</span><span class="finder-west">W</span>
@@ -144,7 +145,12 @@
     </figure>
     <p class="finder-key">Rim: horizon. Center: overhead.</p>
     <p class="finder-direction"></p>
+    <label class="finder-confirm" hidden><input type="checkbox"> I’m at this observing site</label>
     <button type="button" class="finder-enable secondary" hidden>Use phone compass</button>
+    <div class="finder-calibration" hidden>
+      <p>Use a north-up map or a compass set to true north. Hold your phone upright with its back pointing straight ahead toward true north.</p>
+      <button type="button" class="finder-set-north secondary">Set true north</button>
+    </div>
     <div class="finder-aim" hidden>
       <div class="finder-crosshair" aria-hidden="true"><span></span></div>
       <p>Hold your phone upright with the screen facing you.</p>
