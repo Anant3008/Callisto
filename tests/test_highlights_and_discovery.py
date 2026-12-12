@@ -18,12 +18,16 @@ from callisto.main import app
 from callisto.planning import discovery, highlights as planet_highlights, nearby, planet_history, site_scoring, tonight
 from callisto.planning.eclipses import local_eclipses, worldwide_eclipses
 from callisto.planning.highlights import HighlightSource, find_highlights, viewing_score
+from callisto.planning.meteor_showers import meteor_showers
 from callisto.planning.tonight import TonightRequest, TonightResponse, ViewingEvent
 
 VENUS_DATE = datetime(2023, 6, 4, 20, 30, tzinfo=timezone.utc)
 PADUA_DATE = datetime(2026, 1, 15, 20, 0, tzinfo=timezone.utc)
 ISS_DATE = datetime(2014, 1, 23, 11, 18, 22, tzinfo=timezone.utc)
 GEMINIDS_PREVIEW_DATE = datetime(2026, 12, 2, tzinfo=timezone.utc)
+FUTURE_NEW_YEARS_EVE = datetime(2028, 12, 31, 18, tzinfo=timezone.utc)
+FUTURE_QUADRANTIDS_PEAK = date(2029, 1, 3)
+OVERNIGHT = timedelta(hours=12)
 FEBRUARY_ECLIPSE_START = datetime(2027, 2, 20, 21, 12, tzinfo=timezone.utc)
 FEBRUARY_ECLIPSE_PEAK = datetime(2027, 2, 20, 23, 13, tzinfo=timezone.utc)
 AUGUST_ECLIPSE_PREVIEW = datetime(2027, 8, 1, tzinfo=timezone.utc)
@@ -40,6 +44,22 @@ class HighlightsAndHistoryTests(unittest.TestCase):
     def setUp(self):
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
+
+    def test_recurring_meteor_shower_previews_and_local_windows_cross_new_year(self):
+        start = FUTURE_NEW_YEARS_EVE
+        with patch.object(callisto_main, "utc_now", return_value=start):
+            worldwide = self.client.get("/v1/sky-events")
+        self.assertEqual(worldwide.status_code, 200)
+        preview = next(event for event in worldwide.json() if event["name"] == "Quadrantids")
+        self.assertEqual(preview["peak_night"], FUTURE_QUADRANTIDS_PEAK.isoformat())
+        self.assertIsNone(preview["window_start"])
+
+        with closing(tonight.open_ephemeris()) as ephemeris:
+            events = meteor_showers(start.date(), start, start + OVERNIGHT, Observer(51.4779, 0), ephemeris)
+        local = next(event for event in events if event.name == "Quadrantids")
+        self.assertEqual(local.peak_night, FUTURE_QUADRANTIDS_PEAK)
+        self.assertIsNotNone(local.window_start)
+        self.assertGreater(local.window_end, local.window_start)
 
     def test_viewing_score_caps_without_skyglow_and_rejects_overcast(self):
         self.assertIsNone(viewing_score(CLOSE_SEPARATION, HIGH_ALTITUDE, None, CLEAR_VISIBILITY_M, None))

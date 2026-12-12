@@ -261,3 +261,37 @@ test("planet highlights, history stories, and site discovery verification render
   assert.match(children[2].textContent, /Open daily until 24:00/);
   assert.match(children[3].textContent, /Hours: Open daily until 24:00/);
 });
+
+test("planet finder computes phone aim across north and rejects relative orientation", () => {
+  const context = vm.createContext({ document: { querySelector() {} } });
+  vm.runInContext(readFileSync(join(__dirname, "../callisto/static/planet-finder.js"), "utf8"), context);
+  const UPRIGHT = 90;
+  const phone = context.phoneDirection({ absolute: true, alpha: 2, beta: UPRIGHT, gamma: 0 });
+  const target = { azimuth_deg: 3, elevation_deg: 20 };
+  const offset = context.aimOffset(target, phone);
+  assert.equal(offset.turn, 5);
+  assert.equal(Math.round(offset.tilt), target.elevation_deg);
+  assert.equal(context.phoneDirection({ absolute: false, alpha: 2, beta: UPRIGHT, gamma: 0 }), null);
+});
+
+test("forecast messages yield the first result while the highlights line is pending", async () => {
+  const context = vm.createContext({ TextDecoderStream, document: {
+    querySelector: () => ({ elements: { timezone: {} }, addEventListener() {} }),
+    addEventListener() {},
+  } });
+  vm.runInContext(readFileSync(join(__dirname, "../callisto/static/sky.js"), "utf8"), context);
+  let stream;
+  const body = new ReadableStream({ start(controller) { stream = controller; } });
+  const messages = context.forecastMessages(body);
+  const encoder = new TextEncoder();
+  const forecast = { events: [{ target: "Venus" }] };
+  const highlights = { highlights: [] };
+  const line = JSON.stringify(forecast);
+  stream.enqueue(encoder.encode(line.slice(0, -1)));
+  stream.enqueue(encoder.encode(line.slice(-1) + "\n"));
+  assert.deepEqual(JSON.stringify((await messages.next()).value), line);
+  stream.enqueue(encoder.encode(JSON.stringify(highlights) + "\n"));
+  stream.close();
+  assert.equal(JSON.stringify((await messages.next()).value), JSON.stringify(highlights));
+  assert.equal((await messages.next()).done, true);
+});

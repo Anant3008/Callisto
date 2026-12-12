@@ -1,7 +1,9 @@
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from functools import lru_cache
 from itertools import groupby
 
+import astronomy
 from pydantic import BaseModel
 from skyfield.api import Star, load, wgs84
 from skyfield.jpllib import SpiceKernel
@@ -11,29 +13,65 @@ from callisto.astronomy.orbit import Observer
 _TIMESCALE = load.timescale(builtin=True)
 _STEP = timedelta(minutes=15)
 _PREVIEW = timedelta(days=45)
-_SOURCE = "https://www.imo.net/calendar/"
+_SOURCE = "https://www.imo.net/files/meteor-shower/cal2027.pdf#page=25"
+_ECLIPTIC_J2000 = astronomy.Rotation_EQJ_ECL()
 
 
 @dataclass(frozen=True)
 class Shower:
     name: str
-    first_night: date
-    peak_night: date
-    last_night: date
+    peak_longitude_deg: float
+    days_before_peak: int
+    days_after_peak: int
     ra_deg: float
     dec_deg: float
 
 
-# Dates follow the IMO 2026/2027 web calendar. Radiants use its working list.
-# shortcut: fixed peak radiants and a dated catalog, add radiant drift and refresh the catalog for later seasons.
+# Nominal annual peaks and radiants from the IMO 2027 Working List.
+# shortcut: approximate activity bounds and fixed radiants; use annual predictions for outbursts or drift.
 _SHOWERS = (
-    Shower("Geminids", date(2026, 12, 4), date(2026, 12, 13), date(2026, 12, 17), 112, 33),
-    Shower("Ursids", date(2026, 12, 17), date(2026, 12, 21), date(2026, 12, 26), 217, 76),
-    Shower("Quadrantids", date(2026, 12, 28), date(2027, 1, 3), date(2027, 1, 12), 230, 49),
-    Shower("Lyrids", date(2027, 4, 14), date(2027, 4, 21), date(2027, 4, 30), 271, 34),
-    Shower("Eta Aquariids", date(2027, 4, 19), date(2027, 5, 5), date(2027, 5, 28), 338, -1),
-    Shower("Perseids", date(2027, 7, 17), date(2027, 8, 12), date(2027, 8, 24), 48, 58),
+    Shower("Quadrantids", 283.15, 7, 8, 230, 49),
+    Shower("Lyrids", 32.32, 9, 7, 271, 34),
+    Shower("Eta Aquariids", 45.5, 17, 22, 338, -1),
+    Shower("Perseids", 140.0, 27, 11, 48, 58),
+    Shower("Orionids", 208.0, 20, 16, 95, 16),
+    Shower("Leonids", 235.27, 12, 12, 152, 22),
+    Shower("Geminids", 262.2, 10, 6, 112, 33),
+    Shower("Ursids", 270.7, 6, 3, 217, 76),
 )
+
+
+def _solar_longitude(at: astronomy.Time) -> float:
+    sun = astronomy.GeoVector(astronomy.Body.Sun, at, True)
+    return astronomy.SphereFromVector(astronomy.RotateVector(_ECLIPTIC_J2000, sun)).lon
+
+
+def _longitude_offset(target: float, at: astronomy.Time) -> float:
+    return (_solar_longitude(at) - target + 180) % 360 - 180
+
+
+@lru_cache(maxsize=6)
+def _annual_peaks(year: int) -> tuple[tuple[Shower, date], ...]:
+    january = astronomy.Time.Make(year, 1, 1, 0, 0, 0)
+    january_longitude = _solar_longitude(january)
+    peaks = []
+    for shower in _SHOWERS:
+        target = shower.peak_longitude_deg
+        estimate = january.AddDays((target - january_longitude) % 360 * 365.25 / 360)
+        peak = astronomy.Search(_longitude_offset, target, estimate.AddDays(-8), estimate.AddDays(8), 60)
+        if peak is not None:
+            peaks.append((shower, peak.Utc().date()))
+    return tuple(peaks)
+
+
+def _nearby_peaks(day: date) -> list[tuple[Shower, date]]:
+    # A January peak can already be active in December.
+    return [
+        (shower, peak)
+        for year in range(max(1, day.year - 1), min(9999, day.year + 1) + 1)
+        for shower, peak in _annual_peaks(year)
+        if -shower.days_after_peak <= (peak - day).days <= _PREVIEW.days
+    ]
 
 
 class MeteorShowerEvent(BaseModel):
@@ -47,9 +85,8 @@ class MeteorShowerEvent(BaseModel):
 
 def worldwide_showers(day: date) -> list[MeteorShowerEvent]:
     return [
-        MeteorShowerEvent(name=shower.name, peak_night=shower.peak_night)
-        for shower in _SHOWERS
-        if shower.last_night >= day and shower.peak_night <= day + _PREVIEW
+        MeteorShowerEvent(name=shower.name, peak_night=peak)
+        for shower, peak in _nearby_peaks(day)
     ]
 
 
@@ -58,13 +95,14 @@ def meteor_showers(
 ) -> list[MeteorShowerEvent]:
     """List near-term calendar peaks and active showers with a local dark-sky window."""
     events = []
-    active = [shower for shower in _SHOWERS if shower.first_night <= night <= shower.last_night]
+    peaks = _nearby_peaks(night)
+    active = [(shower, peak) for shower, peak in peaks if (peak - night).days <= shower.days_before_peak]
     if active and start + _STEP <= end:
         samples = [start + index * _STEP for index in range((end - start) // _STEP + 1)]
         location = wgs84.latlon(observer.latitude_deg, observer.longitude_deg, observer.elevation_m)
         origin = (ephemeris["earth"] + location).at(_TIMESCALE.from_datetimes(samples))
         dark = origin.observe(ephemeris["sun"]).apparent().altaz()[0].degrees <= -18
-        for shower in active:
+        for shower, peak in active:
             radiant = Star(ra_hours=shower.ra_deg / 15, dec_degrees=shower.dec_deg)
             high = origin.observe(radiant).apparent().altaz()[0].degrees >= 20
             runs = (
@@ -75,12 +113,12 @@ def meteor_showers(
             longest = max(runs, key=len, default=[])
             if len(longest) >= 2:
                 events.append(MeteorShowerEvent(
-                    name=shower.name, peak_night=shower.peak_night,
+                    name=shower.name, peak_night=peak,
                     window_start=samples[longest[0]], window_end=samples[longest[-1]],
                 ))
     events.extend(
-        MeteorShowerEvent(name=shower.name, peak_night=shower.peak_night)
-        for shower in _SHOWERS
-        if night < shower.first_night and shower.peak_night <= night + _PREVIEW
+        MeteorShowerEvent(name=shower.name, peak_night=peak)
+        for shower, peak in peaks
+        if (peak - night).days > shower.days_before_peak
     )
     return events

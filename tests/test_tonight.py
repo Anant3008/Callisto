@@ -1,4 +1,5 @@
 import unittest
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -7,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from callisto.astronomy.orbit import SatellitePosition, VisibilityWindow
 from callisto.conditions.weather import CloudHour
-from callisto.main import app
+from callisto.main import app, forecast_lines
 from callisto.planning import tonight
 from callisto.providers.open_meteo import ForecastUnavailableError
 
@@ -29,6 +30,34 @@ class TonightTests(unittest.TestCase):
     def setUp(self):
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
+
+    def test_forecast_stream_yields_viewing_windows_before_computing_highlights(self):
+        selection = tonight.TonightRequest(**GREENWICH, include_highlights=True)
+        with (
+            patch.object(tonight, "utc_now", return_value=VENUS_DATE),
+            patch.object(tonight, "iss_cache_path", return_value=MISSING),
+            patch.object(tonight, "fetch_cloud_forecast", side_effect=ForecastUnavailableError),
+            patch.object(tonight, "find_highlights", wraps=tonight.find_highlights) as highlights,
+            closing(forecast_lines(selection)) as updates,
+        ):
+            initial = tonight.TonightResponse.model_validate_json(next(updates))
+            self.assertTrue(initial.events)
+            self.assertIsNone(initial.highlights)
+            highlights.assert_not_called()
+            self.assertIn('"highlights":[', next(updates))
+            highlights.assert_called_once()
+
+    def test_planet_position_returns_uncached_coordinates_and_validates_observer(self):
+        path = "/v1/planets/Venus/position"
+        params = {"latitude": GREENWICH["latitude"], "longitude": GREENWICH["longitude"]}
+        response = self.client.get(path, params=params)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        position = response.json()
+        self.assertTrue(0 <= position["azimuth_deg"] < 360)
+        self.assertTrue(-90 <= position["elevation_deg"] <= 90)
+        self.assertIsInstance(position["daylight"], bool)
+        self.assertEqual(self.client.get(path, params={**params, "latitude": 91}).status_code, 422)
 
     def test_serves_screen_and_usable_venus_window(self):
         page = self.client.get("/")

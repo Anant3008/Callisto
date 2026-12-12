@@ -13,6 +13,8 @@ const moreList = document.querySelector("#more-event-list");
 const template = document.querySelector("#event-template");
 let locationRequest = 0;
 let forecastRequest = 0;
+let forecastController;
+let hasForecast = false;
 
 fields.elements.timezone.value = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
@@ -20,16 +22,14 @@ const locate = document.querySelector("#locate");
 const locationHelp = document.querySelector("#location-help");
 function cancelLocationLookup() {
   locationRequest++;
-  if (locate.disabled) {
-    locate.disabled = false;
-    locationHelp.hidden = true;
-  }
+  locate.disabled = false;
+  locationHelp.hidden = true;
 }
 form.addEventListener("change", cancelLocationLookup);
 locate.onclick = () => {
   if (!globalThis.isSecureContext || !navigator.geolocation) {
     locationHelp.hidden = false;
-    locationHelp.textContent = "Location is unavailable in this browser. You can enter coordinates manually.";
+    locationHelp.textContent = "Phone location is unavailable. Search for a city or enter coordinates.";
     return;
   }
   const request = ++locationRequest;
@@ -48,8 +48,8 @@ locate.onclick = () => {
   }, () => {
     if (request !== locationRequest) return;
     locate.disabled = false;
-    locationHelp.textContent = "We couldn’t get your location. You can enter coordinates manually.";
-  }, { timeout: 10_000 });
+    locationHelp.textContent = "We couldn’t get your location. Search for a city or enter coordinates.";
+  }, { timeout: 10_000, maximumAge: 120_000 });
 };
 
 form.addEventListener("submit", (event) => {
@@ -64,24 +64,27 @@ form.addEventListener("submit", (event) => {
 
 async function loadLocalForecast(location, label, night) {
   const request = ++forecastRequest;
+  forecastController?.abort();
+  const controller = new AbortController();
+  forecastController = controller;
+  const feedback = document.querySelector("#forecast-feedback");
+  const retry = document.querySelector("#forecast-retry");
+  const cancel = document.querySelector("#forecast-cancel");
+  const heading = document.querySelector("#forecast-title");
+  let rendered = false;
   document.querySelector("#local-forecast").hidden = false;
-  document.querySelector("#forecast-title").focus();
   submit.disabled = true;
-  status.textContent = `Checking the sky for ${label}…`;
-  downloadCard.hidden = true;
-  downloadCard.onclick = null;
-  downloadError.hidden = true;
-  list.replaceChildren();
-  issNote.hidden = true;
-  if (issRefresh) issRefresh.hidden = true;
-  moreList.replaceChildren();
-  moreEvents.hidden = true;
-  moreEvents.open = false;
-  document.querySelector("#planet-highlights").hidden = true;
-  document.querySelector("#special-events").hidden = true;
+  retry.hidden = true;
+  retry.onclick = () => loadLocalForecast(location, label, night);
+  cancel.hidden = false;
+  cancel.onclick = () => controller.abort();
+  feedback.hidden = false;
+  feedback.textContent = hasForecast ? "Updating forecast. Previous results are shown below."
+    : `Checking the sky for ${label === "Near you" ? "your location" : label}…`;
 
   try {
-    const response = await fetch("/v1/tonight", {
+    const response = await fetch("/v1/tonight/stream", {
+      signal: controller.signal,
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -90,24 +93,69 @@ async function loadLocalForecast(location, label, night) {
     });
     if (request !== forecastRequest) return;
     if (response.status === 422) {
-      status.textContent = "Check the coordinates and enter an IANA time zone, such as Europe/London.";
+      feedback.textContent = "Check the coordinates and time zone, or choose another place.";
       return;
     }
     if (!response.ok) throw new Error("Forecast request failed");
-    const forecast = await response.json();
-    if (request === forecastRequest) {
-      render(forecast, label, location, night);
-      scheduleHighlightRefresh(forecast.highlights, resultTimezoneClock(forecast.timezone), request);
+    let when;
+    for await (const update of forecastMessages(response.body)) {
+      if (request !== forecastRequest) return;
+      if (controller.signal.aborted) throw new Error("Forecast update canceled");
+      if (!rendered) {
+        list.replaceChildren();
+        moreList.replaceChildren();
+        moreEvents.open = false;
+        render(update, label, location, night);
+        form.closest("details").open = false;
+        when = resultTimezoneClock(update.timezone);
+        rendered = true;
+        hasForecast = true;
+        feedback.hidden = true;
+        cancel.hidden = true;
+        submit.disabled = false;
+        heading.focus();
+      } else {
+        renderHighlights(update.highlights, when);
+        scheduleHighlightRefresh(update.highlights, when, request);
+      }
     }
+    if (!rendered) throw new Error("Empty viewing forecast");
   } catch {
-    if (request === forecastRequest) status.textContent = "The viewing forecast is unavailable. Try again.";
+    if (!rendered && request === forecastRequest) {
+      feedback.textContent = controller.signal.aborted ? "Forecast update canceled." : "The local forecast couldn’t load.";
+      if (hasForecast) feedback.textContent += " Previous results are shown below.";
+      retry.hidden = false;
+    }
   } finally {
-    if (request === forecastRequest) submit.disabled = false;
+    if (request === forecastRequest) {
+      submit.disabled = false;
+      cancel.hidden = true;
+    }
   }
 }
 
-document.addEventListener("DOMContentLoaded", async () => {
+async function* forecastMessages(body) {
+  const reader = body.pipeThrough(new TextDecoderStream()).getReader();
+  let pending = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const lines = (pending + value).split("\n");
+      pending = lines.pop();
+      for (const line of lines) yield JSON.parse(line);
+    }
+    if (pending) throw new Error("Incomplete forecast message");
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+async function loadWorldwideCalendar() {
   const status = document.querySelector("#world-status");
+  const retry = document.querySelector("#world-retry");
+  status.textContent = "Loading the sky calendar…";
+  retry.hidden = true;
   try {
     const response = await fetch("/v1/sky-events");
     if (!response.ok) throw new Error("Sky calendar request failed");
@@ -115,9 +163,13 @@ document.addEventListener("DOMContentLoaded", async () => {
     renderSpecialCards(events, document.querySelector("#world-cards"));
     status.textContent = events.length ? "" : "No upcoming events in the current sky calendar.";
   } catch {
-    status.textContent = "The worldwide sky calendar is unavailable. Try refreshing the page.";
+    status.textContent = "The worldwide sky calendar couldn’t load.";
+    retry.hidden = false;
   }
-});
+}
+
+document.querySelector("#world-retry").onclick = loadWorldwideCalendar;
+document.addEventListener("DOMContentLoaded", loadWorldwideCalendar);
 
 function resultTimezoneClock(timezone) {
   const plainClock = new Intl.DateTimeFormat(undefined, {
@@ -163,9 +215,10 @@ function render(result, label, location, nightSelection = "auto") {
   const night = new Intl.DateTimeFormat(undefined, {
     timeZone: "UTC", month: "short", day: "numeric",
   }).format(new Date(result.observing_date));
-  status.textContent = result.events.length
-    ? `${label} · Night of ${night}`
-    : `${label} · Night of ${night}. No planet or space station viewing windows tonight.`;
+  const coordinates = location ? `${location.latitude.toFixed(2)}°, ${location.longitude.toFixed(2)}°` : "";
+  const site = coordinates && ["Near you", "Custom location"].includes(label) ? `${label} (${coordinates})` : label;
+  status.textContent = `${site} · Night of ${night} · ${result.timezone.replaceAll("_", " ")}`;
+  if (!result.events.length) status.textContent += ". No planet or space station viewing windows this night.";
   const specials = [...(result.eclipses || []), ...(result.meteor_showers || [])];
   document.querySelector("#special-events").hidden = !specials.length;
   renderSpecialCards(specials, document.querySelector("#special-event-cards"), when);
@@ -192,6 +245,12 @@ function render(result, label, location, nightSelection = "auto") {
     }
     item.querySelector(".window").textContent = `${when(event.window_start)} – ${when(event.window_end)}`;
     item.querySelector(".direction").textContent = viewingDirection(event);
+    if (location && event.target !== "ISS") {
+      const finder = item.querySelector(".find-planet");
+      finder.hidden = false;
+      finder.ariaLabel = `Find ${target} in the sky`;
+      finder.onclick = () => openPlanetFinder(event, location, when(event.look_time));
+    }
     item.querySelector(".look-time").textContent = `Look at ${simpleWhen(event.look_time, event.target)}`;
     item.querySelector(".exact-look-time").textContent =
       `Exact look time ${when(event.look_time)} · ${Math.round(event.elevation_deg)}° above the horizon`;
@@ -288,12 +347,12 @@ function renderSpecialCards(events, cards, when) {
     const shower = event;
     const card = document.createElement("article");
     card.className = "sky-story meteor-story";
-    const title = document.createElement("h4");
+    const title = document.createElement(when ? "h4" : "h3");
     title.textContent = `${shower.name} meteor shower`;
     const timing = document.createElement("p");
     timing.className = "highlight-score";
     const peak = peakDate.format(new Date(shower.peak_night));
-    timing.textContent = `Calendar peak · Night of ${peak}`;
+    timing.textContent = `Estimated peak · ${peak} UTC`;
     const note = document.createElement("p");
     if (shower.window_start && shower.window_end) {
       const weather = shower.cloud_factor == null ? "Cloud forecast unavailable."
@@ -314,7 +373,7 @@ function renderSpecialCards(events, cards, when) {
 
 function renderEclipseCard(event, when) {
   const card = document.createElement("article");
-  const title = document.createElement("h4");
+  const title = document.createElement(when ? "h4" : "h3");
   card.className = `sky-story ${event.kind}-story`;
   title.textContent = event.name;
   const timing = document.createElement("p");
@@ -626,28 +685,28 @@ function saveSkyCard(label, date, timezone, rows) {
   canvas.width = width;
   canvas.height = 224 + rowHeight * rows.length;
   const ctx = canvas.getContext("2d");
-  ctx.fillStyle = "#070B1A";
+  ctx.fillStyle = "#15182c";
   ctx.fillRect(0, 0, width, canvas.height);
-  ctx.fillStyle = "#7FE3FF";
+  ctx.fillStyle = "#c4cbfb";
   ctx.font = "bold 25px sans-serif";
   ctx.fillText("CALLISTO", 58, 65);
-  ctx.fillStyle = "#DCEBFF";
-  ctx.font = "bold 60px sans-serif";
+  ctx.fillStyle = "#f1efef";
+  ctx.font = "60px Georgia, serif";
   ctx.fillText("Tonight’s sky", 54, 134);
   ctx.font = "24px sans-serif";
   ctx.fillText(`${label} · ${date} · ${timezone}`, 58, 177, 884);
 
   rows.forEach((row, index) => {
     const top = 210 + index * rowHeight;
-    ctx.fillStyle = "#101B31";
+    ctx.fillStyle = "#20243b";
     ctx.fillRect(54, top, 892, rowHeight - 14);
-    ctx.fillStyle = "#DCEBFF";
-    ctx.font = "bold 32px sans-serif";
+    ctx.fillStyle = "#f1efef";
+    ctx.font = "32px Georgia, serif";
     ctx.fillText(row.target, 82, top + 40);
     ctx.font = "24px sans-serif";
     ctx.fillText(row.look, 82, top + 75, 830);
     ctx.fillText(row.direction, 82, top + 104, 830);
-    ctx.fillStyle = "#7FE3FF";
+    ctx.fillStyle = "#c4cbfb";
     ctx.fillText(row.verdict, 82, top + 136, 830);
   });
   const link = document.createElement("a");

@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 from contextlib import closing
 from datetime import date, datetime, time, timedelta, timezone
 from importlib.resources import files
@@ -110,6 +111,12 @@ def open_ephemeris() -> SpiceKernel:
 
 
 def forecast_tonight(selection: TonightRequest) -> TonightResponse:
+    with closing(forecast_updates(selection)) as updates:
+        forecast = next(updates)
+        return next(updates, forecast)
+
+
+def forecast_updates(selection: TonightRequest) -> Iterator[TonightResponse]:
     now = utc_now()
     zone = ZoneInfo(selection.timezone)
     local_now = now.astimezone(zone)
@@ -121,11 +128,12 @@ def forecast_tonight(selection: TonightRequest) -> TonightResponse:
     start = max(now, datetime.combine(observing_date, _NOON, zone).astimezone(timezone.utc))
     end = datetime.combine(observing_date + timedelta(days=1), _NOON, zone).astimezone(timezone.utc)
     if end <= start:
-        return TonightResponse(
+        yield TonightResponse(
             observing_date=observing_date, timezone=selection.timezone,
             iss_status="not_checked", iss_epoch=None, events=[],
             highlights=[] if selection.include_highlights else None,
         )
+        return
 
     observer = Observer(selection.latitude, selection.longitude)
 
@@ -195,21 +203,22 @@ def forecast_tonight(selection: TonightRequest) -> TonightResponse:
             evaluate_window(target, window, observer, ephemeris, satellite, forecast, skyglow)
             for target, window in windows
         ]
-        highlights = None
+        for special in [*showers, *current_eclipses]:
+            if special.window_start is not None and special.window_end is not None:
+                special.cloud_factor = cloud_factor(special.window_start, special.window_end, forecast or [])
+        events.sort(key=_event_rank)
+        result = TonightResponse(
+            observing_date=observing_date, timezone=selection.timezone,
+            iss_status=iss_status, iss_epoch=iss_epoch, events=events, meteor_showers=showers,
+            eclipses=eclipses,
+        )
+        yield result
         if selection.include_highlights:
             highlights = find_highlights(
                 [(target, window) for target, window in windows if target != "ISS"],
                 observer, ephemeris, forecast, skyglow,
             )
-        for special in [*showers, *current_eclipses]:
-            if special.window_start is not None and special.window_end is not None:
-                special.cloud_factor = cloud_factor(special.window_start, special.window_end, forecast or [])
-    events.sort(key=_event_rank)
-    return TonightResponse(
-        observing_date=observing_date, timezone=selection.timezone,
-        iss_status=iss_status, iss_epoch=iss_epoch, events=events, highlights=highlights, meteor_showers=showers,
-        eclipses=eclipses,
-    )
+            yield result.model_copy(update={"highlights": highlights})
 
 
 def evaluate_window(

@@ -1,6 +1,6 @@
 # Callisto
 
-A night-sky planner for eclipses, meteor showers, planets, and ISS passes. Browse worldwide events without sharing your location, or use GPS or manual coordinates to see when and where to look. Local forecasts rank the best viewing windows and can compare nearby sites for an ISS pass.
+A night-sky planner for eclipses, meteor showers, planets, and ISS passes. Browse worldwide events without sharing your location, or choose an observing site by phone location, city or postcode, or manual coordinates. Local forecasts rank viewing windows and can compare nearby sites for an ISS pass.
 
 ## Run locally
 
@@ -32,7 +32,7 @@ flowchart LR
 
 | API | Purpose |
 | --- | --- |
-| `GET /v1/sky-events` | Worldwide eclipse predictions and curated meteor shower dates |
+| `GET /v1/sky-events` | Worldwide eclipse and recurring meteor-shower predictions |
 | `POST /v1/tonight` | Local viewing windows, directions, conditions, and special events |
 | `POST /v1/nearby`, `POST /v1/sites/discover` | Compare or discover observing sites for the same ISS pass |
 | `GET /healthz` | Service health probe |
